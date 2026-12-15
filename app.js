@@ -119,10 +119,17 @@ function avatar(t) {
   let h = 0; for (const c of t.name) h = (h * 31 + c.charCodeAt(0)) >>> 0;
   return `<span class="avatar" style="background:${AV_COLORS[h % AV_COLORS.length]}">${esc(n.charAt(0))}</span>`;
 }
-function waLink(phone, text) {
-  const p = normPhone(phone);
-  return `https://wa.me/964${p.replace(/^0/, '')}?text=${encodeURIComponent(text)}`;
+/** WhatsApp link. Sample teams have made-up numbers that might belong to real people,
+ *  so for them WhatsApp opens its chat picker with the message ready instead of a stranger's chat. */
+function waLink(t, text) {
+  const p = normPhone(t.phone);
+  if (t.demo || !phoneOk(p)) return `https://wa.me/?text=${encodeURIComponent(text)}`;
+  return `https://wa.me/964${p.slice(1)}?text=${encodeURIComponent(text)}`;
 }
+/** Captain phone cell: sample numbers are shown but not dialable. */
+const phoneCell = t => !t.phone ? '<span class="faint">ماكو رقم</span>'
+  : t.demo ? `<span class="num">${esc(fmtPhone(t.phone))}</span> <span class="pill gray">تجريبي</span>`
+  : `<a class="num" href="tel:${esc(t.phone)}">${esc(fmtPhone(t.phone))}</a>`;
 function reminderText(b) {
   const t = team(b.teamId), rem = remOf(b);
   const started = bStart(b) <= Date.now();
@@ -276,7 +283,7 @@ function viewHome() {
           <span style="display:block;margin-top:4px">${payPill(next)}</span>
         </span>
       </button>
-      ${t.phone ? `<a class="icon-btn" style="background:#1FAF54" href="${waLink(t.phone, reminderText(next))}" target="_blank" rel="noopener" aria-label="تذكير بالواتساب">${ICON.wa}</a>` : ''}
+      ${t.phone ? `<a class="icon-btn" style="background:#1FAF54" href="${waLink(t, reminderText(next))}" target="_blank" rel="noopener" aria-label="تذكير بالواتساب">${ICON.wa}</a>` : ''}
     </div>`;
   }
 
@@ -534,7 +541,7 @@ function viewFinance() {
           <span style="color:var(--unpaid);font-weight:800;font-size:14px">${money(remOf(b))}</span>
         </span>
       </button>
-      ${t.phone ? `<a class="icon-btn" style="background:#E8F8EE;color:#1FAF54" href="${waLink(t.phone, reminderText(b))}" target="_blank" rel="noopener" aria-label="مطالبة بالواتساب">${ICON.wa}</a>` : ''}
+      ${t.phone ? `<a class="icon-btn" style="background:#E8F8EE;color:#1FAF54" href="${waLink(t, reminderText(b))}" target="_blank" rel="noopener" aria-label="مطالبة بالواتساب">${ICON.wa}</a>` : ''}
       <button class="btn sm lime" data-action="quick-pay" data-id="${b.id}">تم الدفع</button>
     </div>`;
   }).join('') : `<div class="card empty"><span class="em">🎉</span>كل الفرق مسددة، ماكو باقي</div>`}
@@ -749,7 +756,7 @@ function openBookingForm(o = {}) {
 
     let t = S.teams.find(x => x.name === name);
     if (!t) { t = { id: nid('t'), name, phone }; S.teams.push(t); }
-    else if (phone && t.phone !== phone) t.phone = phone;
+    else if (phone && t.phone !== phone) { t.phone = phone; delete t.demo; }
 
     const base = { teamId: t.id, pitchId: f.pitchId, start: f.start, dur: f.dur, price: f.price, deposit: f.deposit, paid: f.paid, notes: f.notes.trim() };
     if (edit) {
@@ -795,14 +802,14 @@ function openBooking(id) {
       <div><dt>السعر</dt><dd>${money(b.price)}</dd></div>
       <div><dt>العربون</dt><dd>${money(b.deposit)}</dd></div>
       <div><dt>المدفوع</dt><dd>${money(b.paid)}</dd></div>
-      <div><dt>موبايل الكابتن</dt><dd>${t.phone ? `<a class="num" href="tel:${esc(t.phone)}">${esc(fmtPhone(t.phone))}</a>` : '<span class="faint">ماكو رقم</span>'}</dd></div>
+      <div><dt>موبايل الكابتن</dt><dd>${phoneCell(t)}</dd></div>
       ${b.seriesId ? `<div><dt>النوع</dt><dd><span class="pill lime">🔁 حجز ثابت أسبوعي</span></dd></div>` : ''}
       ${stats.noshow ? `<div><dt>ملاحظة</dt><dd><span class="pill unpaid">ما حضر ${stats.noshow} مرات قبل</span></dd></div>` : ''}
       ${b.notes ? `<div><dt>ملاحظات</dt><dd style="font-weight:500">${esc(b.notes)}</dd></div>` : ''}
     </dl>
     <div class="btn-grid">
       ${rem > 0 && b.status === 'active' ? `<button class="btn lime full" data-action="s:pay">${ICON.check} تم الدفع · ${money(rem)}</button>` : ''}
-      ${t.phone ? `<a class="btn wa full" href="${waLink(t.phone, reminderText(b))}" target="_blank" rel="noopener">${ICON.wa} ${started && rem > 0 ? 'مطالبة بالباقي بالواتساب' : 'تذكير بالواتساب'}</a>`
+      ${t.phone ? `<a class="btn wa full" href="${waLink(t, reminderText(b))}" target="_blank" rel="noopener">${ICON.wa} ${started && rem > 0 ? 'مطالبة بالباقي بالواتساب' : 'تذكير بالواتساب'}</a>${t.demo ? '<p class="hint full" style="text-align:center;margin:0 0 4px">رقم تجريبي: الواتساب يفتح والرسالة جاهزة، وانت تختار لمن ترسلها</p>' : ''}`
       : `<button class="btn wa full" data-action="s:edit">${ICON.wa} ضيف رقم حتى ترسل تذكير</button>`}
       <button class="btn soft" data-action="s:edit">${ICON.edit} تعديل</button>
       <button class="btn danger" data-action="s:cancel">${ICON.x} إلغاء</button>
@@ -848,11 +855,11 @@ function openTeam(id) {
       <div class="kpi"><span class="lbl">مجموع المدفوع</span><div class="val" style="font-size:17px">${money(s.paid)}</div></div>
       <div class="kpi ${s.rem ? 'warn' : ''}" style="grid-column:1/-1"><span class="lbl">الباقي عليهم</span><div class="val" style="${s.rem ? '' : 'color:var(--paid)'}">${s.rem ? money(s.rem) : 'ماكو باقي ✓'}</div></div>
     </div>
-    <dl class="kv"><div><dt>موبايل الكابتن</dt><dd>${t.phone ? `<a class="num" href="tel:${esc(t.phone)}">${esc(fmtPhone(t.phone))}</a>` : '<span class="faint">ماكو رقم</span>'}</dd></div></dl>
+    <dl class="kv"><div><dt>موبايل الكابتن</dt><dd>${phoneCell(t)}</dd></div></dl>
     <div class="btn-grid" style="margin-bottom:6px">
       ${s.rem ? `<button class="btn lime full" data-action="s:payall">${ICON.check} سدّد كل الباقي (${money(s.rem)})</button>` : ''}
       <button class="btn" data-action="s:book">${ICON.plus} حجز جديد</button>
-      ${t.phone ? `<a class="btn wa" href="${waLink(t.phone, `السلام عليكم كابتن ${t.name} 👋\nهنا ${S.settings.venue} ⚽\n`)}" target="_blank" rel="noopener">${ICON.wa} واتساب</a>` : `<button class="btn soft" data-action="s:edit">ضيف رقم</button>`}
+      ${t.phone ? `<a class="btn wa" href="${waLink(t, `السلام عليكم كابتن ${t.name} 👋\nهنا ${S.settings.venue} ⚽\n`)}" target="_blank" rel="noopener">${ICON.wa} واتساب</a>` : `<button class="btn soft" data-action="s:edit">ضيف رقم</button>`}
       <button class="btn soft full" data-action="s:edit">${ICON.edit} تعديل الاسم والرقم</button>
     </div>
     ${upcoming.length ? `<h3 class="sec">الحجوزات الجاية</h3><div class="list">${upcoming.slice(0, 5).map(b => bookingItem(b, { showDate: true })).join('')}</div>` : ''}
@@ -885,7 +892,7 @@ function openTeamForm(id) {
       if (!name) return err('اكتب اسم الفريق.');
       if (phone && !phoneOk(phone)) return err('رقم الموبايل لازم يكون 11 رقم ويبدي بـ 07');
       if (S.teams.some(x => x.name === name && x.id !== id)) return err('هذا الاسم موجود من قبل.');
-      if (t) { t.name = name; t.phone = phone; }
+      if (t) { if (phone !== t.phone) delete t.demo; t.name = name; t.phone = phone; }
       else S.teams.push({ id: nid('t'), name, phone });
       save(); render();
       if (t) { openTeam(t.id); toast('تم الحفظ ✓'); } else { closeSheet(); toast(`انضاف ${name} ✓`); }

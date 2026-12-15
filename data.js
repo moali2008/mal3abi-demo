@@ -86,7 +86,8 @@ function seedData() {
   const teams = TEAM_NAMES.map((name, i) => ({
     id: 't' + (i + 1),
     name,
-    phone: pick(prefixes) + String(Math.floor(r() * 9e6) + 1e6).slice(0, 7)
+    phone: pick(prefixes) + String(Math.floor(r() * 9e6) + 1e6).slice(0, 7),
+    demo: true // made-up number: never dial or message it directly
   }));
 
   const bookings = [];
