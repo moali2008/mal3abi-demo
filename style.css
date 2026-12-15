@@ -20,6 +20,8 @@
   --unpaid-bg: #FDE7E7;
   --noshow: #6B7280;
   --noshow-bg: #EEF0F2;
+  --booked: #3D6FB6;
+  --booked-bg: #EAF1FB;
   --r: 18px;
   --r-s: 12px;
   --shadow: 0 1px 2px rgba(15, 34, 25, .05), 0 4px 16px rgba(15, 34, 25, .06);
@@ -29,7 +31,7 @@
 }
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-html, body { margin: 0; }
+html, body { margin: 0; overflow-x: clip; }
 body {
   font-family: "Tajawal", "IBM Plex Sans Arabic", "Segoe UI", Tahoma, sans-serif;
   background: var(--bg);
@@ -129,7 +131,7 @@ h3.sec .muted { font-size: 13px; font-weight: 500; }
 .live-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--unpaid); display: inline-block; margin-inline-end: 6px; box-shadow: 0 0 0 0 rgba(217,59,63,.6); animation: pulse 1.6s infinite; }
 @keyframes pulse { 70% { box-shadow: 0 0 0 8px rgba(217,59,63,0); } 100% { box-shadow: 0 0 0 0 rgba(217,59,63,0); } }
 
-.now-list { display: grid; gap: 10px; }
+.now-list { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); }
 .now-card { padding: 13px 14px; display: flex; gap: 12px; align-items: center; width: 100%; text-align: right; }
 .now-card .pitch-badge {
   width: 46px; height: 46px; border-radius: 14px; display: grid; place-items: center; flex: none;
@@ -149,7 +151,8 @@ h3.sec .muted { font-size: 13px; font-weight: 500; }
 .next-time b { display: block; font-size: 17px; font-weight: 800; line-height: 1.2; }
 .next-time span { font-size: 11.5px; }
 
-.list { display: grid; gap: 8px; }
+.list { display: grid; gap: 8px; grid-template-columns: minmax(0, 1fr); }
+.list > *, .now-list > *, .kpis > * { min-width: 0; }
 .item {
   display: flex; align-items: center; gap: 12px; padding: 12px 13px; width: 100%; text-align: right;
   background: var(--card); border-radius: 16px; box-shadow: var(--shadow); min-height: 56px;
@@ -166,6 +169,7 @@ h3.sec .muted { font-size: 13px; font-weight: 500; }
 .pill.partial { background: var(--partial-bg); color: var(--partial); }
 .pill.unpaid { background: var(--unpaid-bg); color: var(--unpaid); }
 .pill.noshow { background: var(--noshow-bg); color: var(--noshow); }
+.pill.booked { background: var(--booked-bg); color: var(--booked); }
 .pill.lime { background: var(--lime); color: var(--green-dd); }
 .pill.green { background: var(--green-l); color: var(--green-d); }
 .pill.gray { background: var(--noshow-bg); color: var(--noshow); }
@@ -184,10 +188,11 @@ h3.sec .muted { font-size: 13px; font-weight: 500; }
 .date-pick input { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; cursor: pointer; }
 .day-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 4px 2px 10px; flex-wrap: wrap; }
 .day-head b { font-size: 16px; font-weight: 800; }
-.legend { display: flex; gap: 10px; font-size: 11.5px; color: var(--ink-2); }
+.legend { display: flex; gap: 8px 10px; flex-wrap: wrap; font-size: 11.5px; color: var(--ink-2); }
 .legend i { display: inline-block; width: 9px; height: 9px; border-radius: 3px; margin-inline-end: 4px; vertical-align: middle; }
 
-.sched { background: var(--card); border-radius: var(--r); box-shadow: var(--shadow); overflow: hidden; }
+.sched { background: var(--card); border-radius: var(--r); box-shadow: var(--shadow); overflow: clip; }
+.sched-head { border-radius: var(--r) var(--r) 0 0; }
 .sched-head, .sched-body { display: grid; grid-template-columns: 46px repeat(var(--cols), minmax(0, 1fr)); }
 .sched-head { position: sticky; top: calc(64px + env(safe-area-inset-top, 0px)); z-index: 5; background: var(--card); border-bottom: 1px solid var(--line); }
 .sched-head div { padding: 9px 4px; text-align: center; font-weight: 800; font-size: 13px; line-height: 1.25; min-width: 0; }
@@ -214,12 +219,15 @@ h3.sec .muted { font-size: 13px; font-weight: 500; }
 @keyframes pop { from { opacity: 0; transform: scale(.96); } to { opacity: 1; transform: none; } }
 .bk.partial { background: var(--partial-bg); border-color: var(--partial); }
 .bk.unpaid { background: var(--unpaid-bg); border-color: var(--unpaid); }
+.bk.booked { background: var(--booked-bg); border-color: var(--booked); }
 .bk.noshow { background: var(--noshow-bg); border-color: var(--noshow); opacity: .8; }
 .bk.noshow b { text-decoration: line-through; }
 .bk b { font-size: 12.5px; font-weight: 800; line-height: 1.25; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .bk span { font-size: 10.5px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .bk .fixed { position: absolute; bottom: 4px; inset-inline-end: 5px; font-size: 10px; background: var(--lime); color: var(--green-dd); border-radius: 6px; padding: 0 4px; font-weight: 800; }
-.bk.short b { -webkit-line-clamp: 1; }
+.bk.short b { -webkit-line-clamp: 2; font-size: 12px; }
+.bk.short .tag { display: none; }
+.bk.short { padding-top: 4px; }
 .now-line { position: absolute; inset-inline: 0; height: 2px; background: var(--unpaid); z-index: 4; pointer-events: none; }
 .now-line::before { content: ""; position: absolute; inset-inline-start: -4px; top: -4px; width: 10px; height: 10px; border-radius: 50%; background: var(--unpaid); }
 
@@ -273,7 +281,7 @@ textarea.input { min-height: 74px; resize: vertical; }
 .btn {
   min-height: 50px; border-radius: 14px; padding: 0 16px; font-weight: 800; font-size: 15.5px;
   display: inline-flex; align-items: center; justify-content: center; gap: 8px; width: 100%;
-  background: var(--green); color: #fff;
+  background: var(--green); color: #fff; text-decoration: none;
 }
 .btn:active { transform: scale(.98); }
 .btn:disabled { opacity: .45; transform: none; }
@@ -313,10 +321,11 @@ textarea.input { min-height: 74px; resize: vertical; }
 .kv a { color: var(--green); text-decoration: none; font-weight: 800; }
 .big-rem { text-align: center; padding: 14px; border-radius: 16px; margin-bottom: 14px; }
 .big-rem b { display: block; font-size: 28px; font-weight: 800; line-height: 1.2; }
-.big-rem span { font-size: 13px; }
+.big-rem > span { font-size: 13px; }
 .big-rem.paid { background: var(--paid-bg); color: var(--paid); }
 .big-rem.partial { background: var(--partial-bg); color: var(--partial); }
 .big-rem.unpaid { background: var(--unpaid-bg); color: var(--unpaid); }
+.big-rem.booked { background: var(--booked-bg); color: var(--booked); }
 .big-rem.noshow { background: var(--noshow-bg); color: var(--noshow); }
 
 /* ---------- Teams ---------- */
@@ -396,7 +405,7 @@ textarea.input { min-height: 74px; resize: vertical; }
 
 /* ---------- Toast ---------- */
 #toast {
-  position: fixed; z-index: 80; bottom: calc(var(--tabs-h) + var(--safe-b) + 16px); left: 50%; transform: translate(-50%, 20px);
+  position: fixed; z-index: 80; top: calc(14px + env(safe-area-inset-top, 0px)); left: 50%; transform: translate(-50%, -20px);
   background: var(--ink); color: #fff; padding: 11px 16px; border-radius: 14px; font-size: 14px; font-weight: 700;
   width: max-content; max-width: calc(100vw - 32px); opacity: 0; pointer-events: none; transition: opacity .2s, transform .25s; text-align: center;
 }

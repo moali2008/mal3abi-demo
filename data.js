@@ -96,7 +96,12 @@ function seedData() {
   function settle(b) {
     const end = bEnd(b), start = bStart(b);
     const x = r();
-    if (end <= nowMs) {               // finished games
+    if (end <= nowMs && nowMs - end > 4 * 864e5) {   // older games: almost all settled by now
+      if (x < 0.955) { b.deposit = r() < 0.4 ? 5000 : 0; b.paid = b.price - b.deposit; }
+      else if (x < 0.968) { b.deposit = 5000; b.paid = 0; }
+      else if (x < 0.975) { b.deposit = 0; b.paid = 0; }
+      else { b.status = 'noshow'; b.deposit = r() < 0.5 ? 5000 : 0; b.paid = 0; }
+    } else if (end <= nowMs) {        // recent games
       if (x < 0.74) { b.deposit = r() < 0.4 ? 5000 : 0; b.paid = b.price - b.deposit; }
       else if (x < 0.86) { b.deposit = r() < 0.5 ? 5000 : 10000; b.paid = 0; }
       else if (x < 0.965) { b.deposit = 0; b.paid = 0; }

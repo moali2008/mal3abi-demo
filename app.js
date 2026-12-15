@@ -76,8 +76,10 @@ function payState(b) {
   const p = paidOf(b);
   return p >= b.price ? 'paid' : p > 0 ? 'partial' : 'unpaid';
 }
-const PAY_LABEL = { paid: 'مدفوع', partial: 'عربون', unpaid: 'غير مدفوع', noshow: 'ما حضر' };
-const payPill = b => `<span class="pill ${payState(b)}">${PAY_LABEL[payState(b)]}</span>`;
+const PAY_LABEL = { paid: 'مدفوع', partial: 'عربون', unpaid: 'غير مدفوع', noshow: 'ما حضر', booked: 'محجوز' };
+/** What to show: an upcoming booking with nothing paid yet is simply "booked", not a debt. */
+const dispState = b => { const s = payState(b); return s === 'unpaid' && bStart(b) > Date.now() ? 'booked' : s; };
+const payPill = b => `<span class="pill ${dispState(b)}">${PAY_LABEL[dispState(b)]}</span>`;
 const pitchName = id => { const p = pitch(id); return p ? `ملعب ${p.name}` : 'ملعب محذوف'; };
 const pitchIndex = id => S.pitches.findIndex(p => p.id === id) + 1;
 
@@ -146,10 +148,11 @@ let sheetActions = {};
 function openSheet(title, html, actions, mount) {
   $('#sheetTitle').textContent = title;
   const body = $('#sheetBody');
-  body.innerHTML = html; body.scrollTop = 0;
+  body.innerHTML = html;
   sheetActions = actions || {};
   const w = $('#sheet');
   w.classList.remove('closing'); w.hidden = false;
+  body.scrollTop = 0;
   if (!sheetOpen) { sheetOpen = true; history.pushState({ sheet: 1 }, ''); }
   document.body.style.overflow = 'hidden';
   if (mount) mount(body);
@@ -348,12 +351,12 @@ function viewSchedule() {
       return `<button class="cell ${past ? 'past' : ''}" style="top:${i * HOUR_H}px" data-action="slot" data-p="${p.id}" data-h="${h}" aria-label="حجز ${fmtTime(h)} ملعب ${esc(p.name)}">+</button>`;
     }).join('');
     const blocks = dayB.filter(b => b.pitchId === p.id).map(b => {
-      const st = payState(b), t = team(b.teamId);
+      const st = dispState(b), t = team(b.teamId);
       return `<button class="bk ${st} ${b.dur < 1.25 ? 'short' : ''} ${ui.flash === b.id ? 'flash' : ''}" data-action="open-booking" data-id="${b.id}"
         style="top:${(b.start - OPEN_HOUR) * HOUR_H + 2}px;height:${b.dur * HOUR_H - 4}px">
         <b>${esc(t ? t.name : '—')}</b>
-        <span class="num">${fmtTime(b.start, true)}–${fmtTime(b.start + b.dur, true)}</span>
-        <span class="tag">${PAY_LABEL[st]}${b.seriesId ? ' <em class="fixed">ثابت</em>' : ''}</span>
+        <span><span class="num">${fmtTime(b.start, true)}–${fmtTime(b.start + b.dur, true)}</span>${b.seriesId ? ' <em class="fixed">ثابت</em>' : ''}</span>
+        <span class="tag">${PAY_LABEL[st]}</span>
       </button>`;
     }).join('');
     return `<div class="col ${maint ? 'maint' : ''}" style="height:${rows * HOUR_H}px">${cells}${blocks}</div>`;
@@ -378,7 +381,7 @@ function viewSchedule() {
     <span class="muted" style="font-size:13px">${active.length} حجز · ${money(dayIncome)}</span>
   </div>
   <div class="legend" style="margin:0 2px 10px">
-    <span><i style="background:var(--paid)"></i>مدفوع</span><span><i style="background:var(--partial)"></i>عربون</span><span><i style="background:var(--unpaid)"></i>غير مدفوع</span><span><i style="background:var(--noshow)"></i>ما حضر</span>
+    <span><i style="background:var(--booked)"></i>محجوز</span><span><i style="background:var(--paid)"></i>مدفوع</span><span><i style="background:var(--partial)"></i>عربون</span><span><i style="background:var(--unpaid)"></i>غير مدفوع</span><span><i style="background:var(--noshow)"></i>ما حضر</span>
   </div>
   <div class="sched" style="--cols:${S.pitches.length}">
     <div class="sched-head"><div></div>${S.pitches.map(p => `<div class="${p.status !== 'open' ? 'maint' : ''}">${esc(p.name)}<small>${p.status !== 'open' ? 'صيانة' : esc(p.type)}</small></div>`).join('')}</div>
@@ -501,11 +504,11 @@ function viewFinance() {
   return `
   <div class="tabs-seg">
     <button class="${!isMonth ? 'on' : ''}" data-action="fin" data-k="week">هذا الأسبوع</button>
-    <button class="${isMonth ? 'on' : ''}" data-action="fin" data-k="month">هذا الشهر (${monthName})</button>
+    <button class="${isMonth ? 'on' : ''}" data-action="fin" data-k="month">هذا الشهر</button>
   </div>
   <div class="kpis">
     <div class="kpi hero">
-      <span class="lbl">صافي الربح ${isMonth ? 'للشهر' : 'للأسبوع'}</span>
+      <span class="lbl">صافي الربح ${isMonth ? `لشهر ${monthName}` : 'للأسبوع'}</span>
       <div class="val" ${net < 0 ? 'style="color:#FF9A9C"' : ''}>${money(net)}</div>
       <div class="sub">${prevIncome ? `الدخل ${change >= 0 ? '▲' : '▼'} <span class="num">${Math.abs(change)}%</span> عن ${isMonth ? 'نفس الفترة من الشهر الماضي' : 'الأسبوع الماضي'}` : 'الدخل ناقص المصاريف'}</div>
     </div>
@@ -524,7 +527,7 @@ function viewFinance() {
   <div class="list" id="owed">${owed.length ? owed.slice(0, 30).map(b => {
     const t = team(b.teamId);
     return `<div class="item" style="padding-inline-end:8px">
-      <button class="grow row" style="min-width:0;text-align:right;gap:10px" data-action="open-booking" data-id="${b.id}">
+      <button class="grow row" style="min-width:0;flex:1 1 0;overflow:hidden;text-align:right;gap:10px" data-action="open-booking" data-id="${b.id}">
         <span class="grow" style="min-width:0">
           <span class="t1 ellipsis" style="display:block">${esc(t.name)}</span>
           <span class="t2 ellipsis" style="display:block">${relDay(b.date) || fullDate(b.date)} · ${fmtTime(b.start)} · ${esc(pitch(b.pitchId)?.name || '')}</span>
@@ -775,13 +778,13 @@ function openBookingForm(o = {}) {
 
 function openBooking(id) {
   const b = S.bookings.find(x => x.id === id); if (!b) return;
-  const t = team(b.teamId), st = payState(b), rem = remOf(b);
+  const t = team(b.teamId), st = dispState(b), rem = remOf(b);
   const started = bStart(b) <= Date.now();
   const stats = teamStats()[t.id];
   const html = `
     <div class="big-rem ${st}">
       ${st === 'noshow' ? `<b>ما حضر ❌</b><span>الفريق ما إجه على الموعد</span>`
-      : rem > 0 ? `<b>${money(rem)}</b><span>الباقي على الفريق${st === 'partial' ? ` · واصل ${moneyT(paidOf(b))}` : ''}</span>`
+      : rem > 0 ? `<b>${money(rem)}</b><span>${st === 'booked' ? 'المبلغ المطلوب · ما واصل شي بعد' : 'الباقي على الفريق'}${st === 'partial' ? ` · واصل ${moneyT(paidOf(b))}` : ''}</span>`
         : `<b>مدفوع بالكامل ✓</b><span>${moneyT(paidOf(b))}</span>`}
     </div>
     <dl class="kv">
@@ -1024,7 +1027,7 @@ function showWelcome() {
       <p>إدارة ملعبك من موبايلك</p>
     </div>
     <ul class="w-feats">
-      <li><span>🗓️</span>الحجوزات كلها بمكان واحد، وبدون تضارب</li>
+      <li><span>🗓️</span>كل الحجوزات بمكان واحد وبلا تضارب</li>
       <li><span>💵</span>تعرف دخلك والباقي على الفرق يومياً</li>
       <li><span>💬</span>تذكير الفرق بالواتساب بضغطة وحدة</li>
     </ul>
