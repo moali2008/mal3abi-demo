@@ -3,7 +3,7 @@
 'use strict';
 
 const STORE_KEY = 'mal3abi:v1';
-const STORE_VERSION = 1;
+const STORE_VERSION = 2;  // 2: no deposits or debts; older saved demo data is reseeded
 const OPEN_HOUR = 17;   // 5:00 PM
 const CLOSE_HOUR = 26;  // 2:00 AM (next calendar day)
 const DAY_CUTOFF = 5;   // before 5 AM still belongs to the previous "business day"
@@ -58,7 +58,7 @@ const TEAM_NAMES = [
   'شباب حي النصر', 'الأحرار', 'زعيم حي العسكري', 'طلاب جامعة كربلاء', 'فريق السوق الكبير'
 ];
 
-const NOTES = ['يريدون كرات جديدة', 'بطولة الحي', 'مباراة ودية', 'جايين 12 لاعب', 'عيد ميلاد الكابتن', 'يدفعون بعد المباراة'];
+const NOTES = ['يريدون كرات جديدة', 'بطولة الحي', 'مباراة ودية', 'جايين 12 لاعب', 'عيد ميلاد الكابتن', 'يريدون حكم'];
 
 function seedData() {
   const r = mulberry32(20261216);
@@ -94,26 +94,18 @@ function seedData() {
   const free = (pitchId, date, start, dur) => !bookings.some(b =>
     b.pitchId === pitchId && b.date === date && b.start < start + dur && start < b.start + b.dur);
 
+  // Every team pays in full before it plays, so the only thing left to decide is who never came.
+  // The extra draws are the ones the old payment amounts used: keeping them keeps the sample schedule the same.
   function settle(b) {
     const end = bEnd(b), start = bStart(b);
     const x = r();
-    if (end <= nowMs && nowMs - end > 4 * 864e5) {   // older games: almost all settled by now
-      if (x < 0.955) { b.deposit = r() < 0.4 ? 5000 : 0; b.paid = b.price - b.deposit; }
-      else if (x < 0.968) { b.deposit = 5000; b.paid = 0; }
-      else if (x < 0.975) { b.deposit = 0; b.paid = 0; }
-      else { b.status = 'noshow'; b.deposit = r() < 0.5 ? 5000 : 0; b.paid = 0; }
-    } else if (end <= nowMs) {        // recent games
-      if (x < 0.74) { b.deposit = r() < 0.4 ? 5000 : 0; b.paid = b.price - b.deposit; }
-      else if (x < 0.86) { b.deposit = r() < 0.5 ? 5000 : 10000; b.paid = 0; }
-      else if (x < 0.965) { b.deposit = 0; b.paid = 0; }
-      else { b.status = 'noshow'; b.deposit = r() < 0.5 ? 5000 : 0; b.paid = 0; }
-    } else if (start <= nowMs) {      // playing right now
-      if (x < 0.5) { b.deposit = 5000; b.paid = b.price - 5000; } else { b.deposit = 10000; b.paid = 0; }
-    } else {                          // upcoming
-      if (x < 0.42) { b.deposit = r() < 0.6 ? 5000 : 10000; b.paid = 0; }
-      else if (x < 0.5) { b.deposit = 0; b.paid = b.price; }
-      else { b.deposit = 0; b.paid = 0; }
-    }
+    if (end <= nowMs && nowMs - end > 4 * 864e5) {   // older games
+      if (x < 0.955) r();
+      else if (x >= 0.975) { b.status = 'noshow'; r(); }
+    } else if (end <= nowMs) {                        // recent games
+      if (x < 0.86) r();
+      else if (x >= 0.965) { b.status = 'noshow'; r(); }
+    } else if (start > nowMs && x < 0.42) r();       // upcoming
   }
 
   function add(teamIdx, pitchId, date, start, dur, extra) {
@@ -121,7 +113,7 @@ function seedData() {
     const b = Object.assign({
       id: id('b'), teamId: teams[teamIdx].id, pitchId, date, start, dur,
       price: priceFor(pitch, start, dur, settings.nightStart),
-      deposit: 0, paid: 0, notes: '', status: 'active', seriesId: null,
+      notes: '', status: 'active', seriesId: null,
       createdAt: Date.now()
     }, extra || {});
     settle(b);

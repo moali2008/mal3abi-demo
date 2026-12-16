@@ -1,8 +1,11 @@
 # ملعبي — Mal3abi (demo)
 
 A mobile-first Arabic (RTL) demo app for football pitch owners in Karbala, Iraq:
-bookings without double-booking, a day schedule per pitch, teams and unpaid balances,
-weekly/monthly income and expenses, and ready-made WhatsApp reminders.
+bookings without double-booking, a day schedule per pitch, teams, weekly/monthly income
+and expenses, and ready-made WhatsApp reminders.
+
+No debts: every team pays the full price before it plays, so a booking that has started
+counts as paid and there are no deposits or balances to chase.
 
 **Live demo:** https://moali2008.github.io/mal3abi-demo/
 

@@ -69,17 +69,15 @@ function inText(ms) {
 const team = id => S.teams.find(t => t.id === id);
 const pitch = id => S.pitches.find(p => p.id === id);
 const live = () => S.bookings.filter(b => b.status !== 'cancelled');
-const paidOf = b => (+b.deposit || 0) + (+b.paid || 0);
-const remOf = b => Math.max(0, (+b.price || 0) - paidOf(b));
+/** No debts: every team pays the full price at the pitch before it plays. So a booking that
+ *  has started is paid, an upcoming one is only booked, and a team that never came paid nothing. */
 function payState(b) {
   if (b.status === 'noshow') return 'noshow';
-  const p = paidOf(b);
-  return p >= b.price ? 'paid' : p > 0 ? 'partial' : 'unpaid';
+  return bStart(b) <= Date.now() ? 'paid' : 'booked';
 }
-const PAY_LABEL = { paid: 'مدفوع', partial: 'عربون', unpaid: 'غير مدفوع', noshow: 'ما حضر', booked: 'محجوز' };
-/** What to show: an upcoming booking with nothing paid yet is simply "booked", not a debt. */
-const dispState = b => { const s = payState(b); return s === 'unpaid' && bStart(b) > Date.now() ? 'booked' : s; };
-const payPill = b => `<span class="pill ${dispState(b)}">${PAY_LABEL[dispState(b)]}</span>`;
+const paidOf = b => b.status === 'active' && bStart(b) <= Date.now() ? (+b.price || 0) : 0;
+const PAY_LABEL = { paid: 'مدفوع', noshow: 'ما حضر', booked: 'محجوز' };
+const payPill = b => `<span class="pill ${payState(b)}">${PAY_LABEL[payState(b)]}</span>`;
 const pitchName = id => { const p = pitch(id); return p ? `ملعب ${p.name}` : 'ملعب محذوف'; };
 const pitchIndex = id => S.pitches.findIndex(p => p.id === id) + 1;
 
@@ -87,21 +85,14 @@ function findConflict(c, ignoreId) {
   return S.bookings.find(b => b.id !== ignoreId && b.status !== 'cancelled' && b.pitchId === c.pitchId &&
     b.date === c.date && b.start < c.start + c.dur && c.start < b.start + b.dur);
 }
-/** Bookings that already started and still owe money. */
-function owedList() {
-  const now = Date.now();
-  return S.bookings.filter(b => b.status === 'active' && remOf(b) > 0 && bStart(b) <= now)
-    .sort((a, b) => bStart(b) - bStart(a));
-}
 function teamStats() {
   const m = {};
-  const now = Date.now(), tk = todayKey();
-  for (const t of S.teams) m[t.id] = { count: 0, paid: 0, rem: 0, noshow: 0, regular: false, last: null };
+  const tk = todayKey();
+  for (const t of S.teams) m[t.id] = { count: 0, paid: 0, noshow: 0, regular: false, last: null };
   for (const b of S.bookings) {
     const s = m[b.teamId]; if (!s || b.status === 'cancelled') continue;
     s.count++; s.paid += paidOf(b);
     if (b.status === 'noshow') s.noshow++;
-    else if (bStart(b) <= now) s.rem += remOf(b);
     if (b.seriesId && b.date >= tk) s.regular = true;
     if (b.date <= tk && (!s.last || b.date > s.last)) s.last = b.date;
   }
@@ -130,17 +121,10 @@ function waLink(t, text) {
 const phoneCell = t => !t.phone ? '<span class="faint">ماكو رقم</span>'
   : t.demo ? `<span class="num">${esc(fmtPhone(t.phone))}</span> <span class="pill gray">تجريبي</span>`
   : `<a class="num" href="tel:${esc(t.phone)}">${esc(fmtPhone(t.phone))}</a>`;
+/** Reminder before a booking: when, where, and the full amount the team brings. */
 function reminderText(b) {
-  const t = team(b.teamId), rem = remOf(b);
-  const started = bStart(b) <= Date.now();
-  if (started) {
-    return `السلام عليكم كابتن ${t.name} 🌹\nبخصوص حجزكم يوم ${fullDate(b.date)} (${fmtRange(b)}) في ${S.settings.venue}،\nيبقى عليكم مبلغ ${moneyT(rem)}.\nنشكر تعاونكم، والله وياكم ⚽`;
-  }
-  const r = relDay(b.date);
-  let msg = `السلام عليكم كابتن ${t.name} 👋\nنذكّركم بحجزكم في ${S.settings.venue} ⚽\n📅 ${r ? r + ' ' : ''}${fullDate(b.date)}\n⏰ من ${fmtTime(b.start)} إلى ${fmtTime(b.start + b.dur)}\n🏟️ ${pitchName(b.pitchId)}`;
-  if (rem > 0) msg += `\n💵 المبلغ الباقي: ${moneyT(rem)}`;
-  msg += `\nنتشرف بيكم، وإذا صار أي تغيير بلغونا قبل بوقت 🙏`;
-  return msg;
+  const t = team(b.teamId), r = relDay(b.date);
+  return `السلام عليكم كابتن ${t.name} 👋\nنذكّركم بحجزكم في ${S.settings.venue} ⚽\n📅 ${r ? r + ' ' : ''}${fullDate(b.date)}\n⏰ من ${fmtTime(b.start)} إلى ${fmtTime(b.start + b.dur)}\n🏟️ ${pitchName(b.pitchId)}\n💵 المبلغ: ${moneyT(b.price)} (يندفع كامل قبل اللعب)\nنتشرف بيكم، وإذا صار أي تغيير بلغونا قبل بوقت 🙏`;
 }
 
 /* ============================== UI primitives ============================== */
@@ -232,8 +216,6 @@ function viewHome() {
   const hours = todays.filter(b => b.status === 'active').reduce((s, b) => s + b.dur, 0);
   const cap = openP.length * (CLOSE_HOUR - OPEN_HOUR);
   const occ = cap ? Math.min(100, Math.round(hours / cap * 100)) : 0;
-  const owed = owedList();
-  const owedTotal = owed.reduce((s, b) => s + remOf(b), 0);
   const isOpen = now.h >= OPEN_HOUR && now.h < CLOSE_HOUR;
   const greet = now.h >= 5 && now.h < 12 ? 'صباح الخير' : 'مساء الخير';
   homeSig = computeHomeSig();
@@ -310,10 +292,6 @@ function viewHome() {
       <div class="val"><span class="num">${occ}%</span></div>
       <div class="meter"><i style="width:${occ}%"></i></div>
     </button>
-    <button class="kpi warn" style="grid-column:1/-1" data-action="go-owed">
-      <span class="row between"><span class="lbl">${ICON.alert} الباقي على الفرق (غير مدفوع)</span><span class="pill unpaid">${owed.length} حجز</span></span>
-      <div class="val">${money(owedTotal)}</div>
-    </button>
   </div>
   <button class="cta" data-action="new-booking">${ICON.plus} حجز جديد</button>
 
@@ -333,9 +311,21 @@ function bookingItem(b, opts = {}) {
     <span class="time">${fmtTime(b.start)}<small>${opts.showDate ? (relDay(b.date) || fullDate(b.date).split(' ').slice(1).join(' ')) : durLabel(b.dur)}</small></span>
     <span class="grow" style="min-width:0">
       <span class="t1 ellipsis" style="display:block">${esc(t ? t.name : '—')}${b.seriesId ? ' <span class="pill lime" style="font-size:10.5px">ثابت</span>' : ''}</span>
-      <span class="t2 ellipsis" style="display:block">${pitchName(b.pitchId)}${remOf(b) > 0 && b.status === 'active' ? ` · الباقي ${moneyT(remOf(b))}` : ''}</span>
+      <span class="t2 ellipsis" style="display:block">${pitchName(b.pitchId)}</span>
     </span>
     ${payPill(b)}
+  </button>`;
+}
+/** A payment row in the accounts: a booking that has started was paid in full. */
+function payItem(b) {
+  const t = team(b.teamId);
+  return `<button class="item" data-action="open-booking" data-id="${b.id}">
+    <span class="time">${fmtTime(b.start)}<small>${durLabel(b.dur)}</small></span>
+    <span class="grow" style="min-width:0">
+      <span class="t1 ellipsis" style="display:block">${esc(t ? t.name : '—')}</span>
+      <span class="t2 ellipsis" style="display:block">${pitchName(b.pitchId)}</span>
+    </span>
+    <span class="pay-amt"><b class="num">+${fmtNum(b.price)}</b><small>مدفوع كامل ✓</small></span>
   </button>`;
 }
 
@@ -358,7 +348,7 @@ function viewSchedule() {
       return `<button class="cell ${past ? 'past' : ''}" style="top:${i * HOUR_H}px" data-action="slot" data-p="${p.id}" data-h="${h}" aria-label="حجز ${fmtTime(h)} ملعب ${esc(p.name)}">+</button>`;
     }).join('');
     const blocks = dayB.filter(b => b.pitchId === p.id).map(b => {
-      const st = dispState(b), t = team(b.teamId);
+      const st = payState(b), t = team(b.teamId);
       return `<button class="bk ${st} ${b.dur < 1.25 ? 'short' : ''} ${ui.flash === b.id ? 'flash' : ''}" data-action="open-booking" data-id="${b.id}"
         style="top:${(b.start - OPEN_HOUR) * HOUR_H + 2}px;height:${b.dur * HOUR_H - 4}px">
         <b>${esc(t ? t.name : '—')}</b>
@@ -374,7 +364,7 @@ function viewSchedule() {
     nowLine = `<div class="now-line" style="top:${(now.h - OPEN_HOUR) * HOUR_H}px"></div>`;
   }
   const active = dayB.filter(b => b.status === 'active');
-  const dayIncome = dayB.reduce((s, b) => s + paidOf(b), 0);
+  const dayTotal = active.reduce((s, b) => s + b.price, 0);
 
   return `
   <div class="datebar">
@@ -385,10 +375,10 @@ function viewSchedule() {
   </div>
   <div class="day-head">
     <b>${niceDate(d)}</b>
-    <span class="muted" style="font-size:13px">${active.length} حجز · ${money(dayIncome)}</span>
+    <span class="muted" style="font-size:13px">${active.length} حجز · ${money(dayTotal)}</span>
   </div>
   <div class="legend" style="margin:0 2px 10px">
-    <span><i style="background:var(--booked)"></i>محجوز</span><span><i style="background:var(--paid)"></i>مدفوع</span><span><i style="background:var(--partial)"></i>عربون</span><span><i style="background:var(--unpaid)"></i>غير مدفوع</span><span><i style="background:var(--noshow)"></i>ما حضر</span>
+    <span><i style="background:var(--booked)"></i>محجوز</span><span><i style="background:var(--paid)"></i>مدفوع كامل</span><span><i style="background:var(--noshow)"></i>ما حضر</span><span class="faint">· الدفع قبل اللعب</span>
   </div>
   <div class="sched" style="--cols:${S.pitches.length}">
     <div class="sched-head"><div></div>${S.pitches.map(p => `<div class="${p.status !== 'open' ? 'maint' : ''}">${esc(p.name)}<small>${p.status !== 'open' ? 'صيانة' : esc(p.type)}</small></div>`).join('')}</div>
@@ -409,14 +399,12 @@ function viewTeams() {
   const counts = {
     all: list.length,
     regular: list.filter(x => x.s.regular).length,
-    owe: list.filter(x => x.s.rem > 0).length,
     noshow: list.filter(x => x.s.noshow > 0).length
   };
   if (ui.tf === 'regular') list = list.filter(x => x.s.regular);
-  if (ui.tf === 'owe') list = list.filter(x => x.s.rem > 0);
   if (ui.tf === 'noshow') list = list.filter(x => x.s.noshow > 0);
   if (q) { const qq = toLatin(q); list = list.filter(x => x.t.name.includes(q) || (x.t.phone || '').includes(qq.replace(/\s/g, ''))); }
-  list.sort((a, b) => ui.tf === 'owe' ? b.s.rem - a.s.rem : b.s.count - a.s.count);
+  list.sort((a, b) => b.s.count - a.s.count);
   const f = (k, l) => `<button class="${ui.tf === k ? 'on' : ''}" data-action="team-filter" data-f="${k}">${l} (${counts[k]})</button>`;
 
   return `
@@ -425,14 +413,14 @@ function viewTeams() {
     <button class="btn sm soft" data-action="new-team">${ICON.plus} فريق جديد</button>
   </div>
   <div class="search">${ICON.search}<input class="input" id="teamSearch" type="search" placeholder="دوّر باسم الفريق أو الرقم" value="${esc(ui.tq)}"></div>
-  <div class="filters">${f('all', 'الكل')}${f('regular', 'ثابتين')}${f('owe', 'عليهم باقي')}${f('noshow', 'ما حضروا')}</div>
+  <div class="filters">${f('all', 'الكل')}${f('regular', 'ثابتين')}${f('noshow', 'ما حضروا')}</div>
   <div class="list" id="teamList">${list.length ? list.map(({ t, s }) => `
     <button class="item" data-action="open-team" data-id="${t.id}">
       ${avatar(t)}
       <span class="grow" style="min-width:0">
         <span class="row" style="gap:6px;flex-wrap:wrap"><span class="t1">${esc(t.name)}</span><span class="badges">${teamBadges(s)}</span></span>
         <span class="t2 num" style="display:block;text-align:right">${esc(fmtPhone(t.phone || '')) || 'بدون رقم'}</span>
-        <span class="team-stats"><span>الحجوزات <b>${s.count}</b></span><span>المدفوع <b>${fmtNum(s.paid)}</b></span>${s.rem ? `<span class="owe">الباقي <b>${fmtNum(s.rem)}</b></span>` : ''}</span>
+        <span class="team-stats"><span>الحجوزات <b>${s.count}</b></span><span>المدفوع <b>${fmtNum(s.paid)}</b></span></span>
       </span>
     </button>`).join('') : `<div class="card empty"><span class="em">🔍</span>ماكو فريق بهذا الاسم</div>`}
   </div>`;
@@ -504,8 +492,7 @@ function viewFinance() {
 
   const catTotals = {};
   exps.forEach(e => { catTotals[e.cat] = (catTotals[e.cat] || 0) + e.amount; });
-  const owed = owedList();
-  const owedTotal = owed.reduce((s, b) => s + remOf(b), 0);
+  const pays = live().filter(b => b.date === sel && paidOf(b) > 0).sort((a, b) => b.start - a.start);
   const monthName = MONTHS[parseKey(days[0]).getMonth()];
 
   return `
@@ -530,23 +517,11 @@ function viewFinance() {
     <div class="bar-labels">${labels}</div>
   </div>
 
-  <h3 class="sec"><span>الحجوزات غير المدفوعة</span><span class="muted">${money(owedTotal)}</span></h3>
-  <div class="list" id="owed">${owed.length ? owed.slice(0, 30).map(b => {
-    const t = team(b.teamId);
-    return `<div class="item" style="padding-inline-end:8px">
-      <button class="grow row" style="min-width:0;flex:1 1 0;overflow:hidden;text-align:right;gap:10px" data-action="open-booking" data-id="${b.id}">
-        <span class="grow" style="min-width:0">
-          <span class="t1 ellipsis" style="display:block">${esc(t.name)}</span>
-          <span class="t2 ellipsis" style="display:block">${relDay(b.date) || fullDate(b.date)} · ${fmtTime(b.start)} · ${esc(pitch(b.pitchId)?.name || '')}</span>
-          <span style="color:var(--unpaid);font-weight:800;font-size:14px">${money(remOf(b))}</span>
-        </span>
-      </button>
-      ${t.phone ? `<a class="icon-btn" style="background:#E8F8EE;color:#1FAF54" href="${waLink(t, reminderText(b))}" target="_blank" rel="noopener" aria-label="مطالبة بالواتساب">${ICON.wa}</a>` : ''}
-      <button class="btn sm lime" data-action="quick-pay" data-id="${b.id}">تم الدفع</button>
-    </div>`;
-  }).join('') : `<div class="card empty"><span class="em">🎉</span>كل الفرق مسددة، ماكو باقي</div>`}
-  ${owed.length > 30 ? `<p class="faint" style="text-align:center;font-size:12.5px">+ ${owed.length - 30} حجز ثاني</p>` : ''}
+  <h3 class="sec"><span>دفعات ${relDay(sel) || fullDate(sel)}</span><span class="muted">${money(daily[selIdx] || 0)}</span></h3>
+  <div class="list" id="payments">${pays.length ? pays.map(payItem).join('')
+    : `<div class="card empty"><span class="em">💵</span>${sel > tk ? 'هذا اليوم بعده ما جه' : sel === tk ? 'ماكو دفعات بعد اليوم' : 'ماكو دفعات بهذا اليوم'}<br><small class="faint">اضغط على يوم بالرسم حتى تشوف دفعاته</small></div>`}
   </div>
+  <p class="faint" style="text-align:center;font-size:12.5px;margin:10px 0 0">كل فريق يدفع كامل قبل اللعب، فماكو ديون على أحد ✓</p>
 
   <h3 class="sec"><span>المصاريف</span><button class="btn sm soft" data-action="new-expense">${ICON.plus} مصروف</button></h3>
   ${Object.keys(catTotals).length ? `<div class="filters" style="margin-bottom:10px">${Object.entries(catTotals).sort((a, b) => b[1] - a[1]).map(([c, v]) => `<button type="button" style="cursor:default">${EXP_CATS[c]?.i || '📦'} ${EXP_CATS[c]?.l || c}: ${fmtNum(v)}</button>`).join('')}</div>` : ''}
@@ -605,11 +580,11 @@ function openBookingForm(o = {}) {
   const f = edit ? {
     teamName: team(edit.teamId)?.name || '', phone: team(edit.teamId)?.phone || '',
     pitchId: edit.pitchId, date: edit.date, start: edit.start, dur: edit.dur,
-    price: edit.price, deposit: edit.deposit, paid: edit.paid, notes: edit.notes || '', weekly: false
+    price: edit.price, notes: edit.notes || '', weekly: false
   } : {
     teamName: o.teamId ? team(o.teamId).name : '', phone: o.teamId ? team(o.teamId).phone : '',
     pitchId: o.pitchId || firstOpen, date: o.date || now.key, start: o.start ?? defStart, dur: 1,
-    price: 0, deposit: 0, paid: 0, notes: '', weekly: false
+    price: 0, notes: '', weekly: false
   };
   let priceTouched = edit ? edit.price !== priceFor(pitch(edit.pitchId), edit.start, edit.dur, ns) : false;
   if (!edit) f.price = priceFor(pitch(f.pitchId), f.start, f.dur, ns);
@@ -641,11 +616,7 @@ function openBookingForm(o = {}) {
       <div class="money-in"><input class="input" name="price" inputmode="numeric" value="${fmtNum(f.price)}"><em>د.ع</em></div>
       <div class="hint" id="priceHint"></div>
     </label>
-    <div class="two">
-      <label class="field"><span class="l">العربون</span><div class="money-in"><input class="input" name="deposit" inputmode="numeric" value="${fmtNum(f.deposit)}"><em>د.ع</em></div></label>
-      <label class="field"><span class="l">المدفوع</span><div class="money-in"><input class="input" name="paid" inputmode="numeric" value="${fmtNum(f.paid)}"><em>د.ع</em></div></label>
-    </div>
-    <div class="row between" style="margin:-6px 2px 14px"><span id="remLine" class="muted" style="font-size:13.5px"></span><button type="button" class="link-btn" data-action="s:fullpay">دفع كامل ✓</button></div>
+    <div class="alert ok">💵 الفريق يدفع المبلغ <b>كامل قبل اللعب</b>، ماكو ديون.</div>
     <label class="field"><span class="l">ملاحظات</span><textarea class="input" name="notes" rows="2" placeholder="اختياري — مثلاً: يريدون كرات جديدة">${esc(f.notes)}</textarea></label>
     ${edit ? '' : `<label class="switch-row"><span><b>حجز ثابت أسبوعي 🔁</b><small id="weeklyHint"></small></span><span class="switch"><input type="checkbox" name="weekly"><i></i></span></label>`}
     <div class="sticky-actions"><button class="btn" type="submit" id="saveBtn">${ICON.check} ${edit ? 'احفظ التعديل' : 'احفظ الحجز'}</button></div>
@@ -654,7 +625,6 @@ function openBookingForm(o = {}) {
   const actions = {
     pitch: el => { f.pitchId = el.dataset.id; refresh(); },
     dur: el => { f.dur = +el.dataset.d; refresh(); },
-    fullpay: () => { f.paid = Math.max(0, f.price - f.deposit); $('#bf [name=paid]').value = fmtNum(f.paid); refresh(); },
     alt: el => {
       if (el.dataset.p) f.pitchId = el.dataset.p;
       if (el.dataset.h) { f.start = +el.dataset.h; $('#bf [name=start]').value = String(f.start); }
@@ -694,8 +664,6 @@ function openBookingForm(o = {}) {
     $('#priceHint').innerHTML = priceTouched && f.price !== auto
       ? `سعر معدّل يدوياً · السعر الأصلي ${moneyT(auto)} <button type="button" class="link-btn" data-action="s:resetPrice">رجّعه</button>`
       : `محسوب تلقائياً من سعر الملعب — تگدر تغيّره`;
-    const rem = Math.max(0, f.price - f.deposit - f.paid);
-    $('#remLine').innerHTML = rem > 0 ? `الباقي: <b style="color:var(--unpaid)">${money(rem)}</b>` : `<b style="color:var(--paid)">✓ مدفوع بالكامل</b>`;
     const pr = problem();
     $('#conflictBox').innerHTML = pr ? `<div class="alert err">${pr.msg}${pr.alts ? `<div class="alts">${pr.alts}</div>` : ''}</div>` : '';
     const wh = $('#weeklyHint');
@@ -710,13 +678,12 @@ function openBookingForm(o = {}) {
 
   openSheet(edit ? 'تعديل الحجز' : 'حجز جديد', html, actions, body => {
     const form = $('#bf', body);
-    const moneyFields = ['price', 'deposit', 'paid'];
     form.addEventListener('input', e => {
       const n = e.target.name;
-      if (moneyFields.includes(n)) {
+      if (n === 'price') {
         const v = parseMoney(e.target.value);
-        f[n] = v; e.target.value = v ? fmtNum(v) : '';
-        if (n === 'price') priceTouched = true;
+        f.price = v; e.target.value = v ? fmtNum(v) : '';
+        priceTouched = true;
       } else if (n === 'team') {
         f.teamName = e.target.value;
         const ex = S.teams.find(t => t.name === f.teamName.trim());
@@ -752,13 +719,12 @@ function openBookingForm(o = {}) {
     if (phone && !phoneOk(phone)) return fail('رقم الموبايل لازم يكون 11 رقم ويبدي بـ 07', 'phone');
     const pr = problem();
     if (pr) return fail(null);
-    if (f.deposit + f.paid > f.price && f.price > 0) return fail('المبلغ المدفوع أكثر من السعر.', 'paid');
 
     let t = S.teams.find(x => x.name === name);
     if (!t) { t = { id: nid('t'), name, phone }; S.teams.push(t); }
     else if (phone && t.phone !== phone) { t.phone = phone; delete t.demo; }
 
-    const base = { teamId: t.id, pitchId: f.pitchId, start: f.start, dur: f.dur, price: f.price, deposit: f.deposit, paid: f.paid, notes: f.notes.trim() };
+    const base = { teamId: t.id, pitchId: f.pitchId, start: f.start, dur: f.dur, price: f.price, notes: f.notes.trim() };
     if (edit) {
       Object.assign(edit, base, { date: f.date });
       save(); ui.flash = edit.id; closeSheet(); render(); toast('تم حفظ التعديل ✓');
@@ -770,9 +736,7 @@ function openBookingForm(o = {}) {
     for (let w = 0; w < weeks; w++) {
       const date = addDays(f.date, w * 7);
       if (w > 0 && findConflict({ ...base, date })) { skipped++; continue; }
-      // Only the first booking carries the payment; later weeks start unpaid.
       const b = { id: nid('b'), ...base, date, status: 'active', seriesId: sid, createdAt: Date.now() };
-      if (w > 0) { b.deposit = 0; b.paid = 0; }
       S.bookings.push(b); made++; if (!first) first = b;
     }
     save();
@@ -785,14 +749,14 @@ function openBookingForm(o = {}) {
 
 function openBooking(id) {
   const b = S.bookings.find(x => x.id === id); if (!b) return;
-  const t = team(b.teamId), st = dispState(b), rem = remOf(b);
+  const t = team(b.teamId), st = payState(b);
   const started = bStart(b) <= Date.now();
   const stats = teamStats()[t.id];
   const html = `
     <div class="big-rem ${st}">
       ${st === 'noshow' ? `<b>ما حضر ❌</b><span>الفريق ما إجه على الموعد</span>`
-      : rem > 0 ? `<b>${money(rem)}</b><span>${st === 'booked' ? 'المبلغ المطلوب · ما واصل شي بعد' : 'الباقي على الفريق'}${st === 'partial' ? ` · واصل ${moneyT(paidOf(b))}` : ''}</span>`
-        : `<b>مدفوع بالكامل ✓</b><span>${moneyT(paidOf(b))}</span>`}
+      : st === 'paid' ? `<b>مدفوع بالكامل ✓</b><span>${moneyT(b.price)}</span>`
+        : `<b>${money(b.price)}</b><span>يندفع كامل قبل اللعب</span>`}
     </div>
     <dl class="kv">
       <div><dt>الفريق</dt><dd><button class="link-btn" data-action="s:team" style="font-size:15px">${esc(t.name)}</button></dd></div>
@@ -800,16 +764,14 @@ function openBooking(id) {
       <div><dt>اليوم</dt><dd>${niceDate(b.date)}</dd></div>
       <div><dt>الوقت</dt><dd>${fmtRange(b)} <span class="faint" style="font-weight:500">(${durLabel(b.dur)})</span></dd></div>
       <div><dt>السعر</dt><dd>${money(b.price)}</dd></div>
-      <div><dt>العربون</dt><dd>${money(b.deposit)}</dd></div>
-      <div><dt>المدفوع</dt><dd>${money(b.paid)}</dd></div>
       <div><dt>موبايل الكابتن</dt><dd>${phoneCell(t)}</dd></div>
       ${b.seriesId ? `<div><dt>النوع</dt><dd><span class="pill lime">🔁 حجز ثابت أسبوعي</span></dd></div>` : ''}
       ${stats.noshow ? `<div><dt>ملاحظة</dt><dd><span class="pill unpaid">ما حضر ${stats.noshow} مرات قبل</span></dd></div>` : ''}
       ${b.notes ? `<div><dt>ملاحظات</dt><dd style="font-weight:500">${esc(b.notes)}</dd></div>` : ''}
     </dl>
     <div class="btn-grid">
-      ${rem > 0 && b.status === 'active' ? `<button class="btn lime full" data-action="s:pay">${ICON.check} تم الدفع · ${money(rem)}</button>` : ''}
-      ${t.phone ? `<a class="btn wa full" href="${waLink(t, reminderText(b))}" target="_blank" rel="noopener">${ICON.wa} ${started && rem > 0 ? 'مطالبة بالباقي بالواتساب' : 'تذكير بالواتساب'}</a>${t.demo ? '<p class="hint full" style="text-align:center;margin:0 0 4px">رقم تجريبي: الواتساب يفتح والرسالة جاهزة، وانت تختار لمن ترسلها</p>' : ''}`
+      ${started || b.status !== 'active' ? ''
+      : t.phone ? `<a class="btn wa full" href="${waLink(t, reminderText(b))}" target="_blank" rel="noopener">${ICON.wa} تذكير بالواتساب</a>${t.demo ? '<p class="hint full" style="text-align:center;margin:0 0 4px">رقم تجريبي: الواتساب يفتح والرسالة جاهزة، وانت تختار لمن ترسلها</p>' : ''}`
       : `<button class="btn wa full" data-action="s:edit">${ICON.wa} ضيف رقم حتى ترسل تذكير</button>`}
       <button class="btn soft" data-action="s:edit">${ICON.edit} تعديل</button>
       <button class="btn danger" data-action="s:cancel">${ICON.x} إلغاء</button>
@@ -818,11 +780,6 @@ function openBooking(id) {
     </div>`;
   openSheet(`حجز ${t.name}`, html, {
     team: () => openTeam(t.id),
-    pay: () => {
-      const amt = remOf(b);
-      b.paid = Math.max(0, b.price - b.deposit); save(); render();
-      toast(`تم تسجيل ${moneyT(amt)} من ${t.name} ✓`); openBooking(id);
-    },
     edit: () => openBookingForm({ id }),
     noshow: () => { b.status = 'noshow'; save(); render(); toast(`تم تسجيل ${t.name}: ما حضر`); openBooking(id); },
     unnoshow: () => { b.status = 'active'; save(); render(); toast('رجع الحجز طبيعي ✓'); openBooking(id); },
@@ -846,18 +803,15 @@ function openTeam(id) {
   const t = team(id); if (!t) return;
   const s = teamStats()[id];
   const bs = live().filter(b => b.teamId === id).sort((a, b) => bStart(b) - bStart(a));
-  const owed = owedList().filter(b => b.teamId === id);
   const upcoming = bs.filter(b => bStart(b) > Date.now() && b.status === 'active').reverse();
   const html = `
     <div class="row" style="margin-bottom:14px">${avatar(t)}<div class="grow" style="min-width:0"><b style="font-size:17px">${esc(t.name)}</b><div class="badges" style="margin-top:3px">${teamBadges(s) || '<span class="pill gray">زبون</span>'}</div></div></div>
     <div class="kpis" style="margin-bottom:14px">
       <div class="kpi"><span class="lbl">الحجوزات</span><div class="val num">${s.count}</div><div class="sub">${s.last ? 'آخر مرة: ' + (relDay(s.last) || fullDate(s.last)) : '—'}</div></div>
-      <div class="kpi"><span class="lbl">مجموع المدفوع</span><div class="val" style="font-size:17px">${money(s.paid)}</div></div>
-      <div class="kpi ${s.rem ? 'warn' : ''}" style="grid-column:1/-1"><span class="lbl">الباقي عليهم</span><div class="val" style="${s.rem ? '' : 'color:var(--paid)'}">${s.rem ? money(s.rem) : 'ماكو باقي ✓'}</div></div>
+      <div class="kpi"><span class="lbl">مجموع المدفوع</span><div class="val" style="font-size:17px">${money(s.paid)}</div><div class="sub">ماكو ديون ✓</div></div>
     </div>
     <dl class="kv"><div><dt>موبايل الكابتن</dt><dd>${phoneCell(t)}</dd></div></dl>
     <div class="btn-grid" style="margin-bottom:6px">
-      ${s.rem ? `<button class="btn lime full" data-action="s:payall">${ICON.check} سدّد كل الباقي (${money(s.rem)})</button>` : ''}
       <button class="btn" data-action="s:book">${ICON.plus} حجز جديد</button>
       ${t.phone ? `<a class="btn wa" href="${waLink(t, `السلام عليكم كابتن ${t.name} 👋\nهنا ${S.settings.venue} ⚽\n`)}" target="_blank" rel="noopener">${ICON.wa} واتساب</a>` : `<button class="btn soft" data-action="s:edit">ضيف رقم</button>`}
       <button class="btn soft full" data-action="s:edit">${ICON.edit} تعديل الاسم والرقم</button>
@@ -867,11 +821,7 @@ function openTeam(id) {
     <div class="list">${bs.filter(b => bStart(b) <= Date.now()).slice(0, 8).map(b => bookingItem(b, { showDate: true })).join('') || '<div class="empty">ماكو حجوزات بعد</div>'}</div>`;
   openSheet(t.name, html, {
     book: () => openBookingForm({ teamId: id }),
-    edit: () => openTeamForm(id),
-    payall: () => {
-      owed.forEach(b => { b.paid = Math.max(0, b.price - b.deposit); });
-      save(); render(); toast(`تم تسديد ${moneyT(s.rem)} ✓`); openTeam(id);
-    }
+    edit: () => openTeamForm(id)
   });
 }
 function openTeamForm(id) {
@@ -997,7 +947,7 @@ function openSettings() {
     <button class="btn danger" data-action="s:reset">↺ إعادة ضبط البيانات التجريبية</button>
     <button class="btn soft" data-action="s:welcome">عرض شاشة الترحيب</button>
   </div>
-  <p class="faint" style="text-align:center;font-size:12px;margin-top:16px">ملعبي · نسخة تجريبية 1.0</p>`;
+  <p class="faint" style="text-align:center;font-size:12px;margin-top:16px">ملعبي · نسخة تجريبية 1.1</p>`;
   openSheet('الإعدادات', html, {
     reset: () => confirmSheet({
       title: 'إعادة ضبط البيانات',
@@ -1035,7 +985,7 @@ function showWelcome() {
     </div>
     <ul class="w-feats">
       <li><span>🗓️</span>كل الحجوزات بمكان واحد وبلا تضارب</li>
-      <li><span>💵</span>تعرف دخلك والباقي على الفرق يومياً</li>
+      <li><span>💵</span>تعرف دخلك يومياً وبلا ديون</li>
       <li><span>💬</span>تذكير الفرق بالواتساب بضغطة وحدة</li>
     </ul>
     <div class="w-go">
@@ -1062,14 +1012,8 @@ const ACTIONS = {
   },
   'set-date': el => { ui.date = el.dataset.date; render(); },
   'shift-date': el => { ui.date = addDays(ui.date || todayKey(), +el.dataset.n); render(); },
-  'go-owed': () => { ui.tab = 'finance'; render(true); setTimeout(() => $('#owed')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50); },
   'fin': el => { ui.fin = el.dataset.k; ui.finSel = null; render(); },
   'bar': el => { ui.finSel = el.dataset.k; render(); },
-  'quick-pay': el => {
-    const b = S.bookings.find(x => x.id === el.dataset.id); if (!b) return;
-    const amt = remOf(b); b.paid = Math.max(0, b.price - b.deposit); save(); render();
-    toast(`تم تسجيل ${moneyT(amt)} من ${team(b.teamId).name} ✓`);
-  },
   'new-expense': () => openExpenseForm(),
   'open-expense': el => openExpense(el.dataset.id),
   'new-pitch': () => openPitchForm(),
@@ -1126,7 +1070,6 @@ const ICON = {
   cal: '<svg viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="16.5" rx="2.5"/><path d="M3 9.5h18M8 2.5v4M16 2.5v4"/></svg>',
   cash: '<svg viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 9.5v5M18 9.5v5"/></svg>',
   pie: '<svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9h-9Z"/><path d="M15 3.5A9 9 0 0 1 20.5 9H15Z"/></svg>',
-  alert: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5h.01"/></svg>',
   search: '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
   up: '<svg viewBox="0 0 24 24"><path d="M7 17 17 7M9 7h8v8"/></svg>',
   down: '<svg viewBox="0 0 24 24"><path d="M17 7 7 17M15 17H7V9"/></svg>',

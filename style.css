@@ -14,8 +14,6 @@
   --line: #E2E8E3;
   --paid: #14945A;
   --paid-bg: #E3F5EB;
-  --partial: #C98400;
-  --partial-bg: #FFF3D6;
   --unpaid: #D93B3F;
   --unpaid-bg: #FDE7E7;
   --noshow: #6B7280;
@@ -115,7 +113,6 @@ h3.sec .muted { font-size: 13px; font-weight: 500; }
 .kpi.hero .lbl, .kpi.hero .sub { color: rgba(255,255,255,.75); }
 .kpi.hero .val { font-size: 30px; color: var(--lime); }
 .kpi.hero .val small { color: rgba(255,255,255,.8); }
-.kpi.warn .val { color: var(--unpaid); }
 .meter { height: 6px; background: var(--line); border-radius: 9px; margin-top: 8px; overflow: hidden; }
 .meter i { display: block; height: 100%; background: linear-gradient(90deg, var(--green), var(--lime-d)); border-radius: 9px; transition: width .6s ease; }
 
@@ -166,7 +163,6 @@ h3.sec .muted { font-size: 13px; font-weight: 500; }
 /* ---------- Pills & badges ---------- */
 .pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 9px; border-radius: 99px; font-size: 12px; font-weight: 700; white-space: nowrap; }
 .pill.paid { background: var(--paid-bg); color: var(--paid); }
-.pill.partial { background: var(--partial-bg); color: var(--partial); }
 .pill.unpaid { background: var(--unpaid-bg); color: var(--unpaid); }
 .pill.noshow { background: var(--noshow-bg); color: var(--noshow); }
 .pill.booked { background: var(--booked-bg); color: var(--booked); }
@@ -217,8 +213,6 @@ h3.sec .muted { font-size: 13px; font-weight: 500; }
   animation: pop .25s ease both; z-index: 2;
 }
 @keyframes pop { from { opacity: 0; transform: scale(.96); } to { opacity: 1; transform: none; } }
-.bk.partial { background: var(--partial-bg); border-color: var(--partial); }
-.bk.unpaid { background: var(--unpaid-bg); border-color: var(--unpaid); }
 .bk.booked { background: var(--booked-bg); border-color: var(--booked); }
 .bk.noshow { background: var(--noshow-bg); border-color: var(--noshow); opacity: .8; }
 .bk.noshow b { text-decoration: line-through; }
@@ -323,8 +317,6 @@ textarea.input { min-height: 74px; resize: vertical; }
 .big-rem b { display: block; font-size: 28px; font-weight: 800; line-height: 1.2; }
 .big-rem > span { font-size: 13px; }
 .big-rem.paid { background: var(--paid-bg); color: var(--paid); }
-.big-rem.partial { background: var(--partial-bg); color: var(--partial); }
-.big-rem.unpaid { background: var(--unpaid-bg); color: var(--unpaid); }
 .big-rem.booked { background: var(--booked-bg); color: var(--booked); }
 .big-rem.noshow { background: var(--noshow-bg); color: var(--noshow); }
 
@@ -339,7 +331,6 @@ textarea.input { min-height: 74px; resize: vertical; }
 .avatar { width: 44px; height: 44px; border-radius: 14px; display: grid; place-items: center; font-weight: 800; font-size: 18px; flex: none; color: #fff; }
 .team-stats { display: flex; gap: 12px; font-size: 12px; color: var(--ink-2); margin-top: 3px; flex-wrap: wrap; }
 .team-stats b { color: var(--ink); }
-.team-stats .owe b { color: var(--unpaid); }
 .badges { display: flex; gap: 4px; flex-wrap: wrap; }
 
 /* ---------- Finance ---------- */
@@ -362,6 +353,9 @@ textarea.input { min-height: 74px; resize: vertical; }
 .exp-ico { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; font-size: 19px; flex: none; background: var(--bg); }
 .amount-neg { color: var(--unpaid); font-weight: 800; white-space: nowrap; }
 .amount-pos { color: var(--paid); font-weight: 800; white-space: nowrap; }
+.pay-amt { flex: none; text-align: left; white-space: nowrap; }
+.pay-amt b { display: block; color: var(--paid); font-weight: 800; font-size: 15px; }
+.pay-amt small { display: block; color: var(--ink-3); font-size: 11px; font-weight: 600; }
 .empty { text-align: center; padding: 26px 16px; color: var(--ink-2); }
 .empty .em { font-size: 34px; display: block; margin-bottom: 4px; }
 
