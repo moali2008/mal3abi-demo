@@ -2,7 +2,8 @@
 'use strict';
 
 let S = null;                           // persisted state
-const ui = { tab: 'home', date: null, fin: 'week', finSel: null, tf: 'all', tq: '', flash: null };
+// tab: owner side; ptab: player side. pday: day shown in the player's booking view. tseg: cup view segment.
+const ui = { tab: 'home', ptab: 'book', pday: null, tseg: 'table', bf: 'all', date: null, fin: 'week', finSel: null, tf: 'all', tq: '', flash: null };
 const HOUR_H = 68;                      // must match --hour-h in CSS
 
 /* ============================== Storage ============================== */
@@ -68,16 +69,40 @@ function inText(ms) {
 /* ============================== Domain ============================== */
 const team = id => S.teams.find(t => t.id === id);
 const pitch = id => S.pitches.find(p => p.id === id);
+/** Arabic count of bookings: حجز واحد، حجزين، 3–10 حجوزات، 11+ حجز. */
+const bkCount = n => n === 1 ? 'حجز واحد' : n === 2 ? 'حجزين' : n <= 10 ? `${n} حجوزات` : `${n} حجز`;
+/** Arabic count of matches: مباراة وحدة، مباراتين، 3–10 مباريات، 11+ مباراة. */
+const mCount = n => n === 1 ? 'مباراة وحدة' : n === 2 ? 'مباراتين' : n <= 10 ? `${n} مباريات` : `${n} مباراة`;
+/** Arabic count of teams: فريق واحد، فريقين، 3–10 فرق، 11+ فريق. */
+const tCount = n => n === 1 ? 'فريق واحد' : n === 2 ? 'فريقين' : n <= 10 ? `${n} فرق` : `${n} فريق`;
 const live = () => S.bookings.filter(b => b.status !== 'cancelled');
-/** No debts: every team pays the full price at the pitch before it plays. So a booking that
- *  has started is paid, an upcoming one is only booked, and a team that never came paid nothing. */
+const isPlayer = () => S.settings.mode === 'player';
+/** No debts: every team pays the full price at the pitch before it plays. A booking is paid once the
+ *  owner taps «استلمت» or once it has started; an upcoming one is only booked; a team that never came paid nothing. */
 function payState(b) {
   if (b.status === 'noshow') return 'noshow';
-  return bStart(b) <= Date.now() ? 'paid' : 'booked';
+  return b.paid || bStart(b) <= Date.now() ? 'paid' : 'booked';
 }
-const paidOf = b => b.status === 'active' && bStart(b) <= Date.now() ? (+b.price || 0) : 0;
+const paidOf = b => b.status === 'active' && (b.paid || bStart(b) <= Date.now()) ? (+b.price || 0) : 0;
 const PAY_LABEL = { paid: 'مدفوع', noshow: 'ما حضر', booked: 'محجوز' };
-const payPill = b => `<span class="pill ${payState(b)}">${PAY_LABEL[payState(b)]}</span>`;
+/** Who the booking is for: the team, both teams for a cup game, or the label of a slot held for a final. */
+function bName(b) {
+  const a = team(b.teamId), v = b.vs ? team(b.vs) : null;
+  if (a && v) return `${a.name} × ${v.name}`;
+  return a ? a.name : (b.label || 'محجوز');
+}
+/** Confirm-or-release: a team answers «أكد» at least CONFIRM_LEAD hours before it plays. */
+const confirmBy = b => bStart(b) - CONFIRM_LEAD * 3600e3;
+const soonish = b => bStart(b) > Date.now() && bStart(b) - Date.now() < 36 * 3600e3;
+const needsConfirm = b => b.status === 'active' && !b.confirmed && !b.paid && soonish(b);
+const canRelease = b => needsConfirm(b) && Date.now() > confirmBy(b);
+function statePill(b) {
+  const st = payState(b);
+  if (st === 'booked' && b.status === 'active' && soonish(b)) return b.confirmed ? '<span class="pill booked">أكد ✓</span>' : '<span class="pill warn">ما أكد</span>';
+  if (st === 'paid' && bStart(b) > Date.now()) return '<span class="pill paid">دفع ✓</span>';
+  return `<span class="pill ${st}">${PAY_LABEL[st]}</span>`;
+}
+const payPill = statePill;
 const pitchName = id => { const p = pitch(id); return p ? `ملعب ${p.name}` : 'ملعب محذوف'; };
 const pitchIndex = id => S.pitches.findIndex(p => p.id === id) + 1;
 
@@ -90,23 +115,29 @@ function teamStats() {
   const tk = todayKey();
   for (const t of S.teams) m[t.id] = { count: 0, paid: 0, noshow: 0, regular: false, last: null };
   for (const b of S.bookings) {
-    const s = m[b.teamId]; if (!s || b.status === 'cancelled') continue;
-    s.count++; s.paid += paidOf(b);
-    if (b.status === 'noshow') s.noshow++;
-    if (b.seriesId && b.date >= tk) s.regular = true;
-    if (b.date <= tk && (!s.last || b.date > s.last)) s.last = b.date;
+    if (b.status === 'cancelled') continue;
+    const ids = b.vs ? [b.teamId, b.vs] : [b.teamId];   // a cup game counts for both teams, each paying half
+    for (const tid of ids) {
+      const s = m[tid]; if (!s) continue;
+      s.count++; s.paid += paidOf(b) / ids.length;
+      if (b.status === 'noshow') s.noshow++;
+      if (b.seriesId && b.date >= tk) s.regular = true;
+      if (b.date <= tk && (!s.last || b.date > s.last)) s.last = b.date;
+    }
   }
   return m;
 }
+/** The record per captain: regular, reliable (many games, never missed one) or missed games. */
 function teamBadges(st) {
   let h = '';
   if (st.regular) h += '<span class="pill lime">ثابت</span>';
   if (st.noshow) h += `<span class="pill unpaid">ما حضر ×${st.noshow}</span>`;
+  else if (st.count >= 6) h += '<span class="pill paid">ملتزم ✓</span>';
   return h;
 }
 const AV_COLORS = ['#0E7A43', '#1F6FB2', '#B4572E', '#7A4BC2', '#0F8C8C', '#C0392B', '#5B6B12', '#A8327E'];
 function avatar(t) {
-  const n = (t.name || '?').replace(/^(فريق|شباب|نجوم)\s+/, '');
+  const n = (t.name || '?').replace(/^(فريق|شباب|نجوم)\s+/, '').replace(/^ال(?=\S)/, '');
   let h = 0; for (const c of t.name) h = (h * 31 + c.charCodeAt(0)) >>> 0;
   return `<span class="avatar" style="background:${AV_COLORS[h % AV_COLORS.length]}">${esc(n.charAt(0))}</span>`;
 }
@@ -121,10 +152,34 @@ function waLink(t, text) {
 const phoneCell = t => !t.phone ? '<span class="faint">ماكو رقم</span>'
   : t.demo ? `<span class="num">${esc(fmtPhone(t.phone))}</span> <span class="pill gray">تجريبي</span>`
   : `<a class="num" href="tel:${esc(t.phone)}">${esc(fmtPhone(t.phone))}</a>`;
+/** WhatsApp link for a booking: the captain's chat for one team, the chat picker for a cup game (two captains). */
+const waOpen = text => `https://wa.me/?text=${encodeURIComponent(text)}`;
+function waFor(b, text) {
+  const t = team(b.teamId);
+  return t && !b.vs ? waLink(t, text) : waOpen(text);
+}
+const greetOf = b => b.vs ? `فريقي ${bName(b)}` : `كابتن ${bName(b)}`;
 /** Reminder before a booking: when, where, and the full amount the team brings. */
 function reminderText(b) {
-  const t = team(b.teamId), r = relDay(b.date);
-  return `السلام عليكم كابتن ${t.name} 👋\nنذكّركم بحجزكم في ${S.settings.venue} ⚽\n📅 ${r ? r + ' ' : ''}${fullDate(b.date)}\n⏰ من ${fmtTime(b.start)} إلى ${fmtTime(b.start + b.dur)}\n🏟️ ${pitchName(b.pitchId)}\n💵 المبلغ: ${moneyT(b.price)} (يندفع كامل قبل اللعب)\nنتشرف بيكم، وإذا صار أي تغيير بلغونا قبل بوقت 🙏`;
+  const r = relDay(b.date);
+  return `السلام عليكم ${greetOf(b)} 👋\nنذكّركم بحجزكم في ${S.settings.venue} ⚽\n📅 ${r ? r + ' ' : ''}${fullDate(b.date)}\n⏰ من ${fmtTime(b.start)} إلى ${fmtTime(b.start + b.dur)}\n🏟️ ${pitchName(b.pitchId)}\n💵 المبلغ: ${moneyT(b.price)} (يندفع كامل قبل اللعب)\nنتشرف بيكم، وإذا صار أي تغيير بلغونا قبل بوقت 🙏`;
+}
+/** Confirm-or-release: the team answers «أكد» before a deadline, or the time goes to teams on the waitlist. */
+function confirmText(b) {
+  const r = relDay(b.date);
+  const ask = confirmBy(b) > Date.now() + 15 * 60e3
+    ? `رجاءً أكّدوا حضوركم بكلمة «أكد» قبل الساعة ${fmtTime(b.start - CONFIRM_LEAD)} 🙏`
+    : 'رجاءً أكّدوا حضوركم بكلمة «أكد» بأسرع وقت 🙏';
+  return `السلام عليكم ${greetOf(b)} 👋\nحجزكم في ${S.settings.venue} ⚽\n📅 ${r ? r + ' ' : ''}${fullDate(b.date)} · ⏰ ${fmtTime(b.start)}\n🏟️ ${pitchName(b.pitchId)}\n${ask}\nإذا ما وصلنا تأكيد، الوقت يرجع للفرق المنتظرة.\n💵 المبلغ ${moneyT(b.price)} يندفع كامل قبل اللعب.`;
+}
+function agoText(ms) {
+  const min = Math.max(0, Math.round((Date.now() - ms) / 60000));
+  if (min < 1) return 'هسه';
+  if (min < 60) return `قبل ${min} دقيقة`;
+  const h = Math.round(min / 60);
+  if (h < 24) return h === 1 ? 'قبل ساعة' : h === 2 ? 'قبل ساعتين' : `قبل ${h} ساعات`;
+  const d = Math.round(h / 24);
+  return d === 1 ? 'البارحة' : d === 2 ? 'قبل يومين' : `قبل ${d} أيام`;
 }
 
 /* ============================== UI primitives ============================== */
@@ -176,22 +231,46 @@ function confirmSheet({ title, text, ok, danger, onOk, onCancel, extra }) {
 }
 
 /* ============================== Rendering ============================== */
+// Two sides of one demo on one phone: the pitch owner and the player (captain). Both read the same saved data.
+const OWNER_TABS = [['home', 'الليلة', 'moon'], ['schedule', 'الجدول', 'cal'], ['teams', 'الزبائن', 'people'], ['finance', 'الحسابات', 'bars'], ['more', 'المزيد', 'grid']];
+const PLAYER_TABS = [['book', 'احجز', 'ball'], ['games', 'مبارياتي', 'shirt'], ['tour', 'البطولة', 'cup'], ['board', 'نحتاج لاعب', 'mega']];
+function renderTabs() {
+  const pl = isPlayer(), list = pl ? PLAYER_TABS : OWNER_TABS;
+  const cur = pl ? ui.ptab : (ui.tab === 'tour' ? 'more' : ui.tab);
+  const reqs = pl ? 0 : S.requests.filter(q => q.status === 'new').length;
+  const nav = $('#tabs');
+  nav.style.gridTemplateColumns = `repeat(${list.length}, 1fr)`;
+  nav.innerHTML = list.map(([k, label, icon]) => `<button data-tab="${k}" class="${k === cur ? 'on' : ''}" ${k === cur ? 'aria-current="page"' : ''}>
+    ${TAB_ICON[icon]}<span>${label}</span>${k === 'home' && reqs ? `<i class="tab-dot" aria-label="${reqs} طلبات جديدة">${reqs}</i>` : ''}</button>`).join('');
+}
 function render(animate) {
+  const pl = isPlayer();
+  document.body.classList.toggle('pl', pl);
   $('#venueName').textContent = S.settings.venue || 'ملعبي';
-  $('#ownerLine').textContent = S.settings.owner ? `أهلاً ${S.settings.owner} 👋` : 'إدارة ملعبك من موبايلك';
-  $$('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === ui.tab));
-  $('.fab').classList.toggle('hide', !['schedule', 'teams'].includes(ui.tab));
+  $('#ownerLine').textContent = pl ? `كابتن ${myTeamName()} ⚽` : (S.settings.owner ? `أهلاً ${S.settings.owner} 👋` : 'إدارة ملعبك من موبايلك');
+  $$('.role button').forEach(b => { const on = b.dataset.m === (pl ? 'player' : 'owner'); b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
+  renderTabs();
+  $('.fab').classList.toggle('hide', pl || !['schedule', 'teams'].includes(ui.tab));
   const v = $('#view');
-  const views = { home: viewHome, schedule: viewSchedule, teams: viewTeams, finance: viewFinance, pitches: viewPitches };
-  v.innerHTML = views[ui.tab]();
+  const views = pl ? PLAYER_VIEWS : OWNER_VIEWS;
+  const view = views[pl ? ui.ptab : ui.tab] || Object.values(views)[0];
+  v.innerHTML = view();
   if (animate) { v.classList.remove('view-enter'); void v.offsetWidth; v.classList.add('view-enter'); }
-  if (ui.tab === 'teams') bindTeamSearch();
+  if (!pl && ui.tab === 'teams') bindTeamSearch();
   ui.flash = null;
 }
 function go(tab) {
-  ui.tab = tab; render(true);
+  if (isPlayer()) ui.ptab = tab; else ui.tab = tab;
+  render(true);
   window.scrollTo(0, 0);
-  if (tab === 'schedule') scrollToNow();
+  if (!isPlayer() && tab === 'schedule') scrollToNow();
+}
+function setMode(m) {
+  if (S.settings.mode === m) return;
+  S.settings.mode = m; save();
+  if (sheetOpen) closeSheet();
+  render(true); window.scrollTo(0, 0);
+  toast(m === 'player' ? 'هسه تشوف واجهة اللاعب ⚽' : 'رجعت لواجهة صاحب الملعب 🏟️');
 }
 function scrollToNow() {
   const now = bizNow();
@@ -201,15 +280,16 @@ function scrollToNow() {
   window.scrollTo({ top: Math.max(0, y), behavior: 'smooth' });
 }
 
-/* ---------- Home ---------- */
+/* ---------- Home: tonight at the counter ---------- */
 let homeSig = '';
 function computeHomeSig() {
   const now = Date.now();
-  return live().filter(b => b.date === todayKey()).map(b => (bStart(b) <= now ? 1 : 0) + (bEnd(b) <= now ? 1 : 0)).join('') + todayKey();
+  return live().filter(b => b.date === todayKey())
+    .map(b => (bStart(b) <= now ? 1 : 0) + (bEnd(b) <= now ? 1 : 0) + (canRelease(b) ? 'r' : '')).join('') + todayKey();
 }
 function viewHome() {
   const now = bizNow(), tk = now.key, nowMs = Date.now();
-  const todays = live().filter(b => b.date === tk).sort((a, b) => a.start - b.start);
+  const todays = live().filter(b => b.date === tk).sort((a, b) => a.start - b.start || pitchIndex(a.pitchId) - pitchIndex(b.pitchId));
   const income = todays.reduce((s, b) => s + paidOf(b), 0);
   const expected = todays.filter(b => b.status === 'active').reduce((s, b) => s + b.price, 0);
   const openP = S.pitches.filter(p => p.status === 'open');
@@ -222,16 +302,15 @@ function viewHome() {
 
   const nowCards = S.pitches.map((p, i) => {
     if (p.status !== 'open') {
-      return `<button class="card now-card maint" data-tab="pitches"><span class="pitch-badge">${i + 1}</span>
+      return `<button class="card now-card maint" data-tab="more"><span class="pitch-badge">${i + 1}</span>
         <span class="grow"><span class="t1 ellipsis" style="display:block">ملعب ${esc(p.name)}</span><span class="t2">🔧 بالصيانة هسه</span></span></button>`;
     }
     const playing = todays.find(b => b.pitchId === p.id && b.status === 'active' && bStart(b) <= nowMs && nowMs < bEnd(b));
     if (playing) {
-      const t = team(playing.teamId);
       return `<button class="card now-card playing" data-action="open-booking" data-id="${playing.id}">
         <span class="pitch-badge">${i + 1}</span>
         <span class="grow" style="min-width:0">
-          <span class="t1 ellipsis" style="display:block">${esc(t.name)}</span>
+          <span class="t1 ellipsis" style="display:block">${esc(bName(playing))}</span>
           <span class="t2">ملعب ${esc(p.name)} · لحد ${fmtTime(playing.start + playing.dur)}</span>
           <span class="progress"><i data-prog="${bStart(playing)},${bEnd(playing)}" style="width:${Math.min(100, (nowMs - bStart(playing)) / (bEnd(playing) - bStart(playing)) * 100)}%"></i></span>
         </span>
@@ -244,33 +323,17 @@ function viewHome() {
       <span class="pitch-badge">${i + 1}</span>
       <span class="grow" style="min-width:0">
         <span class="t1 ellipsis" style="display:block">ملعب ${esc(p.name)} ${isOpen ? '<span class="pill green">فارغ</span>' : ''}</span>
-        <span class="t2 ellipsis" style="display:block">${nxt ? `الجاي: ${fmtTime(nxt.start)} · ${esc(team(nxt.teamId).name)}` : 'ماكو حجوزات بعد اليوم'}</span>
+        <span class="t2 ellipsis" style="display:block">${nxt ? `الجاي: ${fmtTime(nxt.start)} · ${esc(bName(nxt))}` : 'ماكو حجوزات بعد اليوم'}</span>
       </span>
       <span class="pill lime">+ احجز</span>
     </button>`;
   }).join('');
 
-  const upcoming = live().filter(b => b.status === 'active' && bStart(b) > nowMs).sort((a, b) => bStart(a) - bStart(b));
-  const next = upcoming[0];
-  let nextHtml = `<div class="card empty"><span class="em">📭</span>ماكو حجوزات جاية</div>`;
-  if (next) {
-    const t = team(next.teamId);
-    const sameDay = next.date === tk;
-    nextHtml = `<div class="card next-card">
-      <button class="row grow" data-action="open-booking" data-id="${next.id}" style="text-align:right">
-        <span class="next-time"><b>${fmtTime(next.start)}</b><span>${sameDay ? inText(bStart(next) - nowMs) : relDay(next.date) || fullDate(next.date)}</span></span>
-        <span class="grow" style="min-width:0">
-          <span class="t1 ellipsis" style="display:block;font-weight:800">${esc(t.name)}</span>
-          <span class="t2" style="display:block;font-size:12.5px;color:var(--ink-2)">${pitchName(next.pitchId)} · ${durLabel(next.dur)}</span>
-          <span style="display:block;margin-top:4px">${payPill(next)}</span>
-        </span>
-      </button>
-      ${t.phone ? `<a class="icon-btn" style="background:#1FAF54" href="${waLink(t, reminderText(next))}" target="_blank" rel="noopener" aria-label="تذكير بالواتساب">${ICON.wa}</a>` : ''}
-    </div>`;
-  }
-
-  const list = todays.length ? todays.map(b => bookingItem(b)).join('')
-    : `<div class="card empty"><span class="em">🗓️</span>ماكو حجوزات اليوم بعد<br><button class="link-btn" data-action="new-booking">ضيف أول حجز</button></div>`;
+  const reqs = S.requests.filter(q => q.status === 'new').sort((a, b) => a.createdAt - b.createdAt);
+  const current = todays.filter(b => bEnd(b) > nowMs);
+  const done = todays.filter(b => bEnd(b) <= nowMs);
+  const doneIncome = done.reduce((s, b) => s + paidOf(b), 0);
+  const unconf = current.filter(needsConfirm).length;
 
   return `
   <section class="hello">
@@ -278,12 +341,12 @@ function viewHome() {
   </section>
   <div class="kpis">
     <button class="kpi hero" data-tab="finance">
-      <span class="lbl">${ICON.cash} دخل اليوم (المستلم)</span>
+      <span class="lbl">${ICON.cash} دخل الليلة (المستلم)</span>
       <div class="val">${money(income)}</div>
-      <div class="sub">المتوقع لليوم كامل: ${money(expected)}</div>
+      <div class="sub">المتوقع لليلة كاملة: ${money(expected)}</div>
     </button>
     <button class="kpi" data-tab="schedule">
-      <span class="lbl">${ICON.cal} حجوزات اليوم</span>
+      <span class="lbl">${ICON.cal} حجوزات الليلة</span>
       <div class="val num">${todays.filter(b => b.status === 'active').length}</div>
       <div class="sub">${fmtNum(hours)} ساعة لعب</div>
     </button>
@@ -294,35 +357,65 @@ function viewHome() {
     </button>
   </div>
   <button class="cta" data-action="new-booking">${ICON.plus} حجز جديد</button>
+  ${toolsRow()}
+
+  ${reqs.length ? `<h3 class="sec"><span>📩 طلبات من اللاعبين</span><span class="pill lime">${reqs.length} جديد</span></h3>
+  <div class="list">${reqs.map(reqCard).join('')}</div>` : ''}
 
   <h3 class="sec"><span>${isOpen ? '<span class="live-dot"></span>هسه بالملاعب' : 'حالة الملاعب'}</span>
     <span class="muted">${isOpen ? `يسد ${fmtTime(CLOSE_HOUR)}` : now.h < OPEN_HOUR ? `يفتح ${fmtTime(OPEN_HOUR)}` : 'مسدود هسه'}</span></h3>
   <div class="now-list">${nowCards}</div>
 
-  <h3 class="sec">الحجز الجاي</h3>
-  ${nextHtml}
-
-  <h3 class="sec"><span>جدول اليوم</span><button class="link-btn" data-tab="schedule">عرض الجدول ←</button></h3>
-  <div class="list">${list}</div>`;
+  <h3 class="sec"><span>حجوزات الليلة</span><span class="muted">${current.length ? `${current.length} باقية${unconf ? ` · ${unconf} ما أكد` : ''}` : ''}</span></h3>
+  ${current.length ? '<p class="sec-note">اضغط «استلمت» أول ما الفريق يدفع، و«أكدوا» إذا ردّوا بالتأكيد.</p>' : ''}
+  <div class="list">${current.map(counterCard).join('') || `<div class="card empty"><span class="em">🗓️</span>${todays.length ? 'خلصت حجوزات الليلة 👏' : 'ماكو حجوزات الليلة بعد'}<br><button class="link-btn" data-action="new-booking">ضيف حجز</button></div>`}</div>
+  ${done.length ? `<details class="done"><summary><span>خلصت الليلة (${done.length})</span><span>${money(doneIncome)}</span></summary>
+    <div class="list">${done.map(b => bookingItem(b)).join('')}</div></details>` : ''}`;
 }
 function bookingItem(b, opts = {}) {
-  const t = team(b.teamId);
   return `<button class="item" data-action="open-booking" data-id="${b.id}">
     <span class="time">${fmtTime(b.start)}<small>${opts.showDate ? (relDay(b.date) || fullDate(b.date).split(' ').slice(1).join(' ')) : durLabel(b.dur)}</small></span>
     <span class="grow" style="min-width:0">
-      <span class="t1 ellipsis" style="display:block">${esc(t ? t.name : '—')}${b.seriesId ? ' <span class="pill lime" style="font-size:10.5px">ثابت</span>' : ''}</span>
+      <span class="t1 ellipsis" style="display:block">${b.tour ? '🏆 ' : ''}${esc(bName(b))}${b.seriesId ? ' <span class="pill lime" style="font-size:10.5px">ثابت</span>' : ''}</span>
       <span class="t2 ellipsis" style="display:block">${pitchName(b.pitchId)}</span>
     </span>
-    ${payPill(b)}
+    ${statePill(b)}
   </button>`;
 }
-/** A payment row in the accounts: a booking that has started was paid in full. */
+/** A booking at the counter tonight: who and when, plus the one to three taps the owner needs right now. */
+function counterCard(b) {
+  const nowMs = Date.now(), started = bStart(b) <= nowMs, playing = started && nowMs < bEnd(b);
+  const act = (a, label, cls = '') => `<button class="act ${cls}" data-action="${a}" data-id="${b.id}">${label}</button>`;
+  let acts = '';
+  if (b.status === 'noshow') acts = act('unnoshow-b', '↩ رجّعه حاضر');
+  else if (started) acts = b.tour ? '' : act('noshow-b', '🚫 ما إجه');
+  else if (b.paid) acts = act('unpay-b', '↩ تراجع عن الدفع');
+  else {
+    acts = (b.confirmed ? '' : act('confirm-b', '✓ أكدوا')) +
+      `<a class="act wa-i" href="${waFor(b, b.confirmed ? reminderText(b) : confirmText(b))}" target="_blank" rel="noopener" aria-label="${b.confirmed ? 'تذكير بالواتساب' : 'اطلب تأكيد بالواتساب'}">${ICON.wa}</a>` +
+      act('pay-b', '💵 استلمت', 'ok');
+  }
+  const warn = canRelease(b) ? `<div class="ccard-warn"><span>⚠️ ما أكدوا ووقت التأكيد فات</span><button data-action="release-b" data-id="${b.id}">حرّر الوقت</button></div>` : '';
+  const pill = playing && b.status === 'active' ? '<span class="pill lime">يلعب هسه</span>' : statePill(b);
+  return `<div class="ccard ${playing ? 'playing' : ''}">
+    <button class="ccard-main" data-action="open-booking" data-id="${b.id}">
+      <span class="time">${fmtTime(b.start)}<small>${durLabel(b.dur)}</small></span>
+      <span class="grow" style="min-width:0">
+        <span class="t1 ellipsis" style="display:block">${b.tour ? '🏆 ' : ''}${esc(bName(b))}</span>
+        <span class="t2 ellipsis" style="display:block">${pitchName(b.pitchId)} · ${fmtNum(b.price)}${b.seriesId ? ' · ثابت' : ''}</span>
+      </span>
+      ${pill}
+    </button>
+    ${warn}
+    ${acts ? `<div class="ccard-acts">${acts}</div>` : ''}
+  </div>`;
+}
+/** A payment row in the accounts: a booking that started, or was paid at the counter, was paid in full. */
 function payItem(b) {
-  const t = team(b.teamId);
   return `<button class="item" data-action="open-booking" data-id="${b.id}">
     <span class="time">${fmtTime(b.start)}<small>${durLabel(b.dur)}</small></span>
     <span class="grow" style="min-width:0">
-      <span class="t1 ellipsis" style="display:block">${esc(t ? t.name : '—')}</span>
+      <span class="t1 ellipsis" style="display:block">${b.tour ? '🏆 ' : ''}${esc(bName(b))}</span>
       <span class="t2 ellipsis" style="display:block">${pitchName(b.pitchId)}</span>
     </span>
     <span class="pay-amt"><b class="num">+${fmtNum(b.price)}</b><small>مدفوع كامل ✓</small></span>
@@ -348,12 +441,13 @@ function viewSchedule() {
       return `<button class="cell ${past ? 'past' : ''}" style="top:${i * HOUR_H}px" data-action="slot" data-p="${p.id}" data-h="${h}" aria-label="حجز ${fmtTime(h)} ملعب ${esc(p.name)}">+</button>`;
     }).join('');
     const blocks = dayB.filter(b => b.pitchId === p.id).map(b => {
-      const st = payState(b), t = team(b.teamId);
-      return `<button class="bk ${st} ${b.dur < 1.25 ? 'short' : ''} ${ui.flash === b.id ? 'flash' : ''}" data-action="open-booking" data-id="${b.id}"
+      const st = payState(b);
+      const tag = st === 'booked' && soonish(b) ? (b.confirmed ? 'أكدوا ✓' : 'ما أكدوا') : st === 'paid' && bStart(b) > nowMs ? 'دفع ✓' : PAY_LABEL[st];
+      return `<button class="bk ${st} ${needsConfirm(b) ? 'unconf' : ''} ${b.tour ? 'cup' : ''} ${b.dur < 1.25 ? 'short' : ''} ${ui.flash === b.id ? 'flash' : ''}" data-action="open-booking" data-id="${b.id}"
         style="top:${(b.start - OPEN_HOUR) * HOUR_H + 2}px;height:${b.dur * HOUR_H - 4}px">
-        <b>${esc(t ? t.name : '—')}</b>
+        <b>${b.tour ? '🏆 ' : ''}${esc(bName(b))}</b>
         <span><span class="num">${fmtTime(b.start, true)}–${fmtTime(b.start + b.dur, true)}</span>${b.seriesId ? ' <em class="fixed">ثابت</em>' : ''}</span>
-        <span class="tag">${PAY_LABEL[st]}</span>
+        <span class="tag">${tag}</span>
       </button>`;
     }).join('');
     return `<div class="col ${maint ? 'maint' : ''}" style="height:${rows * HOUR_H}px">${cells}${blocks}</div>`;
@@ -378,7 +472,7 @@ function viewSchedule() {
     <span class="muted" style="font-size:13px">${active.length} حجز · ${money(dayTotal)}</span>
   </div>
   <div class="legend" style="margin:0 2px 10px">
-    <span><i style="background:var(--booked)"></i>محجوز</span><span><i style="background:var(--paid)"></i>مدفوع كامل</span><span><i style="background:var(--noshow)"></i>ما حضر</span><span class="faint">· الدفع قبل اللعب</span>
+    <span><i style="background:var(--booked)"></i>محجوز</span><span><i style="background:var(--warn)"></i>ما أكدوا</span><span><i style="background:var(--paid)"></i>مدفوع كامل</span><span><i style="background:var(--noshow)"></i>ما حضر</span><span class="faint">· الدفع قبل اللعب</span>
   </div>
   <div class="sched" style="--cols:${S.pitches.length}">
     <div class="sched-head"><div></div>${S.pitches.map(p => `<div class="${p.status !== 'open' ? 'maint' : ''}">${esc(p.name)}<small>${p.status !== 'open' ? 'صيانة' : esc(p.type)}</small></div>`).join('')}</div>
@@ -534,16 +628,11 @@ function viewFinance() {
   </div>`;
 }
 
-/* ---------- Pitches ---------- */
-function viewPitches() {
+/* ---------- More: pitches, cup, tools, backup ---------- */
+function pitchCards() {
   const tk = todayKey();
   const month = finRange('month');
-  return `
-  <div class="row between" style="margin:2px 2px 12px">
-    <div><h1 style="font-size:21px;margin:0;font-weight:800">الملاعب</h1><p class="muted" style="margin:0;font-size:13px">${S.pitches.length} ملاعب · الأسعار للساعة الوحدة</p></div>
-    <button class="btn sm soft" data-action="new-pitch">${ICON.plus} ملعب</button>
-  </div>
-  <div class="stack">${S.pitches.map(p => {
+  return `<div class="stack">${S.pitches.map(p => {
     const today = live().filter(b => b.pitchId === p.id && b.date === tk && b.status === 'active');
     const mInc = live().filter(b => b.pitchId === p.id && month.includes(b.date) && b.date <= tk).reduce((s, b) => s + paidOf(b), 0);
     const open = p.status === 'open';
@@ -567,6 +656,36 @@ function viewPitches() {
       </div>
     </div>`;
   }).join('')}</div>`;
+}
+function viewMore() {
+  const last = S.settings.lastBackup;
+  return `
+  <div style="margin:2px 2px 12px"><h1 class="h1">المزيد</h1><p class="muted" style="margin:0;font-size:13px">البطولة، الملاعب، الأدوات والنسخة الاحتياطية</p></div>
+  ${tourEntryCard()}
+
+  <h3 class="sec"><span>الملاعب</span><button class="btn sm soft" data-action="new-pitch">${ICON.plus} ملعب</button></h3>
+  <p class="sec-note">${S.pitches.length} ملاعب · الأسعار للساعة الوحدة</p>
+  ${pitchCards()}
+
+  <h3 class="sec">أدوات الليلة</h3>
+  ${toolsRow()}
+
+  <h3 class="sec">النسخة الاحتياطية</h3>
+  <div class="card pad">
+    <p style="margin:0 0 8px;font-size:14px;line-height:1.7">كل بياناتك محفوظة على هذا الموبايل. احفظ نسخة (ملف صغير) ودزها لنفسك بالواتساب، وإذا ضاع الموبايل أو تبدّل ترجّع كل شي منها.</p>
+    <p class="${last && Date.now() - last < 7 * 864e5 ? 'muted' : 'warn-text'}" style="margin:0 0 12px;font-size:13px">آخر نسخة: ${last ? `${agoText(last)} · ${fullDate(keyOf(new Date(last)))}` : 'ما محفوظة بعد'}</p>
+    <div class="btn-grid">
+      <button class="btn" data-action="backup">${ICON.down2} احفظ نسخة</button>
+      <button class="btn soft" data-action="restore">${ICON.up2} رجّع نسخة</button>
+    </div>
+  </div>
+
+  <h3 class="sec">الحساب</h3>
+  <div class="list">
+    <button class="item" data-action="settings"><span class="exp-ico">⚙️</span><span class="grow"><span class="t1" style="display:block">الإعدادات</span><span class="t2">اسم الملعب، رقم الواتساب، سعر الليل</span></span>${ICON.left}</button>
+    <button class="item" data-action="mode" data-m="player"><span class="exp-ico">⚽</span><span class="grow"><span class="t1" style="display:block">شوف واجهة اللاعب</span><span class="t2">شنو يشوف الكابتن من موبايله</span></span>${ICON.left}</button>
+  </div>
+  <p class="faint" style="text-align:center;font-size:12px;margin-top:18px">ملعبي · نسخة تجريبية 2.0 · بلا تسجيل دخول وبلا دفع أونلاين</p>`;
 }
 
 /* ============================== Sheets: booking ============================== */
@@ -649,7 +768,8 @@ function openBookingForm(o = {}) {
         conflict: true,
         msg: `⚠️ <b>هذا الوقت محجوز!</b><br>ملعب ${esc(p.name)} محجوز لـ <b>${esc(t ? t.name : '')}</b> من ${fmtTime(c.start)} إلى ${fmtTime(c.start + c.dur)}.`,
         alts: alts.map(x => `<button type="button" data-action="s:alt" data-p="${x.id}">ملعب ${esc(x.name)} فارغ</button>`).join('') +
-          (altTime !== null ? `<button type="button" data-action="s:alt" data-h="${altTime}">${fmtTime(altTime)} بنفس الملعب</button>` : '')
+          (altTime !== null ? `<button type="button" data-action="s:alt" data-h="${altTime}">${fmtTime(altTime)} بنفس الملعب</button>` : '') +
+          (f.teamName.trim() && !edit ? '<button type="button" data-action="s:wait">⏳ خليه بالانتظار</button>' : '')
       };
     }
     return null;
@@ -675,6 +795,15 @@ function openBookingForm(o = {}) {
       : `فريق جديد — راح ينضاف للزبائن تلقائياً`;
   }
   actions.resetPrice = () => { priceTouched = false; refresh(); };
+  // The time is taken: keep the team on the waitlist, so it hears first when the time opens.
+  actions.wait = () => {
+    const name = f.teamName.trim().replace(/\s+/g, ' ');
+    if (!name) return fail('اكتب اسم الفريق أول.', 'team');
+    const phone = normPhone(f.phone);
+    if (phone && !phoneOk(phone)) return fail('رقم الموبايل لازم يكون 11 رقم ويبدي بـ 07', 'phone');
+    addToWaitlist({ teamName: name, phone, date: f.date, from: f.start, to: f.start + f.dur, pitchId: f.pitchId, note: '' });
+    closeSheet(); render(); toast(`${name} صار بقائمة الانتظار ⏳`);
+  };
 
   openSheet(edit ? 'تعديل الحجز' : 'حجز جديد', html, actions, body => {
     const form = $('#bf', body);
@@ -736,12 +865,13 @@ function openBookingForm(o = {}) {
     for (let w = 0; w < weeks; w++) {
       const date = addDays(f.date, w * 7);
       if (w > 0 && findConflict({ ...base, date })) { skipped++; continue; }
-      const b = { id: nid('b'), ...base, date, status: 'active', seriesId: sid, createdAt: Date.now() };
+      const b = { id: nid('b'), ...base, date, status: 'active', seriesId: sid, confirmed: !!o.confirmed, paid: false, createdAt: Date.now() };
       S.bookings.push(b); made++; if (!first) first = b;
     }
     save();
     ui.flash = first.id;
     if (ui.tab === 'schedule') ui.date = f.date;
+    if (o.onSaved && o.onSaved(first, t)) { render(); return; }   // the caller opened its own follow-up sheet
     closeSheet(); render();
     toast(f.weekly ? `تم حجز ${made} أسابيع ✓${skipped ? ` (${skipped} محجوزة مسبقاً)` : ''}` : `تم الحجز ✓ ${t.name} · ${fmtTime(f.start)}`);
   }
@@ -750,50 +880,81 @@ function openBookingForm(o = {}) {
 function openBooking(id) {
   const b = S.bookings.find(x => x.id === id); if (!b) return;
   const t = team(b.teamId), st = payState(b);
-  const started = bStart(b) <= Date.now();
-  const stats = teamStats()[t.id];
+  const started = bStart(b) <= Date.now(), active = b.status === 'active';
+  const stats = t ? teamStats()[t.id] : null;
+  const m = b.tour && S.tour ? S.tour.matches.find(x => x.id === b.tour) : null;
+  const isToday = b.date === todayKey();
+  const head = st === 'noshow' ? `<b>ما حضر ❌</b><span>الفريق ما إجه على الموعد</span>`
+    : st === 'paid' ? `<b>مدفوع بالكامل ✓</b><span>${moneyT(b.price)}${started ? '' : ' · استلمته قبل الموعد'}</span>`
+      : `<b>${money(b.price)}</b><span>يندفع كامل قبل اللعب${b.vs ? ' · كل فريق نص' : ''}</span>`;
+  const confRow = active && !started && !b.paid && soonish(b)
+    ? `<div><dt>التأكيد</dt><dd>${b.confirmed ? '<span class="pill booked">أكدوا ✓</span>' : `<span class="pill warn">ما أكدوا</span> <small class="faint">قبل ${fmtTime(b.start - CONFIRM_LEAD)}</small>`}</dd></div>` : '';
+
+  let btns = '';
+  const wa = (text, label) => `<a class="btn wa full" href="${waFor(b, text)}" target="_blank" rel="noopener">${ICON.wa} ${label}</a>`;
+  const demoHint = '<p class="hint full" style="text-align:center;margin:0 0 4px">رقم تجريبي: الواتساب ينفتح والرسالة جاهزة، وانت تختار لمن ترسلها</p>';
+  if (b.tour) {
+    btns += `<button class="btn full" data-action="s:tour">🏆 افتح البطولة</button>`;
+    if (active && !started && b.teamId) {
+      btns += wa(reminderText(b), 'بلّغ الفريقين بالواتساب');
+      if (!b.confirmed && !b.paid) btns += `<button class="btn soft ${isToday ? '' : 'full'}" data-action="s:confirm">✓ أكدوا</button>`;
+      if (isToday && !b.paid) btns += `<button class="btn lime ${b.confirmed ? 'full' : ''}" data-action="s:pay">💵 استلمت</button>`;
+    }
+    if (b.status === 'noshow') btns += `<button class="btn soft full" data-action="s:unnoshow">رجّعه حاضر ↩</button>`;
+  } else if (active && !started) {
+    btns += t && t.phone ? wa(b.confirmed || b.paid ? reminderText(b) : confirmText(b), b.confirmed || b.paid ? 'تذكير بالواتساب' : 'اطلب تأكيد بالواتساب') + (t.demo ? demoHint : '')
+      : `<button class="btn wa full" data-action="s:edit">${ICON.wa} ضيف رقم حتى ترسل تذكير</button>`;
+    if (b.paid) btns += `<button class="btn soft full" data-action="s:unpay">↩ تراجع عن الدفع</button>`;
+    else {
+      if (!b.confirmed) btns += `<button class="btn soft ${isToday ? '' : 'full'}" data-action="s:confirm">✓ أكدوا</button>`;
+      if (isToday) btns += `<button class="btn lime ${b.confirmed ? 'full' : ''}" data-action="s:pay">💵 استلمت المبلغ</button>`;
+    }
+    btns += `<button class="btn soft" data-action="s:edit">${ICON.edit} تعديل</button><button class="btn danger" data-action="s:cancel">${ICON.x} إلغاء</button>`;
+    if (canRelease(b)) btns += `<button class="btn danger full" data-action="s:release">⚠️ ما أكدوا: حرّر الوقت</button>`;
+  } else {
+    btns += `<button class="btn soft" data-action="s:edit">${ICON.edit} تعديل</button><button class="btn danger" data-action="s:cancel">${ICON.x} إلغاء</button>`;
+    if (started && active) btns += `<button class="btn soft full" data-action="s:noshow">ما حضر 🚫</button>`;
+    if (b.status === 'noshow') btns += `<button class="btn soft full" data-action="s:unnoshow">رجّعه حاضر ↩</button>`;
+  }
+
   const html = `
-    <div class="big-rem ${st}">
-      ${st === 'noshow' ? `<b>ما حضر ❌</b><span>الفريق ما إجه على الموعد</span>`
-      : st === 'paid' ? `<b>مدفوع بالكامل ✓</b><span>${moneyT(b.price)}</span>`
-        : `<b>${money(b.price)}</b><span>يندفع كامل قبل اللعب</span>`}
-    </div>
+    <div class="big-rem ${st}">${head}</div>
     <dl class="kv">
-      <div><dt>الفريق</dt><dd><button class="link-btn" data-action="s:team" style="font-size:15px">${esc(t.name)}</button></dd></div>
+      <div><dt>${b.vs ? 'المباراة' : 'الفريق'}</dt><dd>${t && !b.vs ? `<button class="link-btn" data-action="s:team" style="font-size:15px">${esc(t.name)}</button>` : esc(bName(b))}</dd></div>
       <div><dt>الملعب</dt><dd>${pitchName(b.pitchId)}</dd></div>
       <div><dt>اليوم</dt><dd>${niceDate(b.date)}</dd></div>
       <div><dt>الوقت</dt><dd>${fmtRange(b)} <span class="faint" style="font-weight:500">(${durLabel(b.dur)})</span></dd></div>
       <div><dt>السعر</dt><dd>${money(b.price)}</dd></div>
-      <div><dt>موبايل الكابتن</dt><dd>${phoneCell(t)}</dd></div>
+      ${confRow}
+      ${t && !b.vs ? `<div><dt>موبايل الكابتن</dt><dd>${phoneCell(t)}</dd></div>` : ''}
       ${b.seriesId ? `<div><dt>النوع</dt><dd><span class="pill lime">🔁 حجز ثابت أسبوعي</span></dd></div>` : ''}
-      ${stats.noshow ? `<div><dt>ملاحظة</dt><dd><span class="pill unpaid">ما حضر ${stats.noshow} مرات قبل</span></dd></div>` : ''}
+      ${m ? `<div><dt>النوع</dt><dd><span class="pill lime">🏆 ${esc(S.tour.name)} · ${m.final ? 'النهائي' : 'الجولة ' + m.round}</span></dd></div>` : ''}
+      ${stats && stats.noshow ? `<div><dt>ملاحظة</dt><dd><span class="pill unpaid">ما حضر ${stats.noshow} مرات قبل</span></dd></div>` : ''}
       ${b.notes ? `<div><dt>ملاحظات</dt><dd style="font-weight:500">${esc(b.notes)}</dd></div>` : ''}
     </dl>
-    <div class="btn-grid">
-      ${started || b.status !== 'active' ? ''
-      : t.phone ? `<a class="btn wa full" href="${waLink(t, reminderText(b))}" target="_blank" rel="noopener">${ICON.wa} تذكير بالواتساب</a>${t.demo ? '<p class="hint full" style="text-align:center;margin:0 0 4px">رقم تجريبي: الواتساب يفتح والرسالة جاهزة، وانت تختار لمن ترسلها</p>' : ''}`
-      : `<button class="btn wa full" data-action="s:edit">${ICON.wa} ضيف رقم حتى ترسل تذكير</button>`}
-      <button class="btn soft" data-action="s:edit">${ICON.edit} تعديل</button>
-      <button class="btn danger" data-action="s:cancel">${ICON.x} إلغاء</button>
-      ${started && b.status === 'active' ? `<button class="btn soft full" data-action="s:noshow">ما حضر 🚫</button>` : ''}
-      ${b.status === 'noshow' ? `<button class="btn soft full" data-action="s:unnoshow">رجّعه حاضر ↩</button>` : ''}
-    </div>`;
-  openSheet(`حجز ${t.name}`, html, {
-    team: () => openTeam(t.id),
+    <div class="btn-grid">${btns}</div>`;
+
+  const reopen = msg => { save(); render(); toast(msg); openBooking(id); };
+  openSheet(b.tour ? `🏆 ${bName(b)}` : `حجز ${bName(b)}`, html, {
+    team: () => t && openTeam(t.id),
     edit: () => openBookingForm({ id }),
-    noshow: () => { b.status = 'noshow'; save(); render(); toast(`تم تسجيل ${t.name}: ما حضر`); openBooking(id); },
-    unnoshow: () => { b.status = 'active'; save(); render(); toast('رجع الحجز طبيعي ✓'); openBooking(id); },
+    tour: () => { closeSheet(); go('tour'); },
+    confirm: () => { b.confirmed = true; reopen(`${bName(b)}: أكدوا ✓`); },
+    pay: () => { markPaid(b); reopen(`استلمت ${moneyT(b.price)} ✓`); },
+    unpay: () => { b.paid = false; delete b.paidAt; reopen('رجع الحجز بدون دفع'); },
+    noshow: () => { b.status = 'noshow'; reopen(`تم تسجيل ${bName(b)}: ما حضر`); },
+    unnoshow: () => { b.status = 'active'; reopen('رجع الحجز طبيعي ✓'); },
+    release: () => releaseBooking(b, () => openBooking(id)),
     cancel: () => {
       const future = b.seriesId ? S.bookings.filter(x => x.seriesId === b.seriesId && x.status !== 'cancelled' && bStart(x) >= bStart(b)) : [];
       confirmSheet({
         title: 'إلغاء الحجز',
-        text: `متأكد تريد تلغي حجز <b>${esc(t.name)}</b> ${niceDate(b.date)} الساعة ${fmtTime(b.start)}؟ الوقت راح يرجع فارغ.`,
+        text: `متأكد تريد تلغي حجز <b>${esc(bName(b))}</b> ${niceDate(b.date)} الساعة ${fmtTime(b.start)}؟ الوقت راح يرجع فارغ.`,
         ok: future.length > 1 ? 'إلغاء هذا الحجز بس' : 'إي، ألغِ الحجز', danger: true,
-        extra: future.length > 1 ? { label: `إلغاء الثابت كله (${future.length} حجوزات جاية)`, onOk: () => { future.forEach(x => x.status = 'cancelled'); done(`تم إلغاء ${future.length} حجوزات`); } } : null,
-        onOk: () => { b.status = 'cancelled'; done('تم إلغاء الحجز'); },
+        extra: future.length > 1 ? { label: `إلغاء الثابت كله (${bkCount(future.length)} جاية)`, onOk: () => { future.forEach(x => x.status = 'cancelled'); save(); afterFreed(b, `تم إلغاء ${future.length} حجوزات`); } } : null,
+        onOk: () => { b.status = 'cancelled'; save(); afterFreed(b, 'تم إلغاء الحجز'); },
         onCancel: () => openBooking(id)
       });
-      function done(msg) { save(); closeSheet(); render(); toast(msg); }
     }
   });
 }
@@ -938,7 +1099,10 @@ function openSettings() {
   const html = `<form id="sf" novalidate>
     <label class="field"><span class="l">اسم الملعب (يطلع فوق)</span><input class="input" name="venue" value="${esc(s.venue)}" maxlength="40"></label>
     <label class="field"><span class="l">اسم صاحب الملعب</span><input class="input" name="owner" value="${esc(s.owner)}" maxlength="30" placeholder="مثلاً: أبو حسين"></label>
+    <label class="field"><span class="l">رقم واتساب الملعب (اختياري)</span><input class="input ltr" name="venuePhone" type="tel" inputmode="tel" value="${esc(s.venuePhone || '')}" placeholder="07xx xxx xxxx">
+      <div class="hint">طلبات اللاعبين بالواتساب توصل لهذا الرقم. إذا فارغ، الواتساب ينفتح وهو يختار لمن يرسل.</div></label>
     <label class="field"><span class="l">سعر الليل يبدي من الساعة</span><select class="input" name="nightStart">${hours.map(h => `<option value="${h}" ${h === s.nightStart ? 'selected' : ''}>${fmtTime(h)}</option>`).join('')}</select></label>
+    <div id="sfErr"></div>
     <button class="btn" type="submit">${ICON.check} احفظ</button>
   </form>
   <h3 class="sec">العرض التجريبي</h3>
@@ -947,15 +1111,15 @@ function openSettings() {
     <button class="btn danger" data-action="s:reset">↺ إعادة ضبط البيانات التجريبية</button>
     <button class="btn soft" data-action="s:welcome">عرض شاشة الترحيب</button>
   </div>
-  <p class="faint" style="text-align:center;font-size:12px;margin-top:16px">ملعبي · نسخة تجريبية 1.1</p>`;
+  <p class="faint" style="text-align:center;font-size:12px;margin-top:16px">ملعبي · نسخة تجريبية 2.0</p>`;
   openSheet('الإعدادات', html, {
     reset: () => confirmSheet({
       title: 'إعادة ضبط البيانات',
-      text: 'راح ترجع كل الحجوزات والفرق والمصاريف للبيانات التجريبية الأصلية، وتنمسح أي تغييرات سويتها. تكمل؟',
+      text: 'راح ترجع كل الحجوزات والفرق والمصاريف والبطولة وطلبات اللاعبين للبيانات التجريبية الأصلية، وتنمسح أي تغييرات سويتها. تكمل؟',
       ok: 'إي، رجّع البيانات', danger: true,
       onOk: () => {
         S = seedData(); save();
-        Object.assign(ui, { tab: 'home', date: null, fin: 'week', finSel: null, tf: 'all', tq: '' });
+        Object.assign(ui, { tab: 'home', ptab: 'book', pday: null, tseg: 'table', bf: 'all', date: null, fin: 'week', finSel: null, tf: 'all', tq: '' });
         closeSheet(); render(true); window.scrollTo(0, 0); showWelcome(); toast('رجعت البيانات التجريبية ✓');
       },
       onCancel: () => openSettings()
@@ -965,6 +1129,9 @@ function openSettings() {
     const form = $('#sf', body);
     form.addEventListener('submit', e => {
       e.preventDefault();
+      const vp = normPhone(form.venuePhone.value);
+      if (vp && !phoneOk(vp)) { $('#sfErr').innerHTML = '<div class="alert err shake">رقم الواتساب لازم يكون 11 رقم ويبدي بـ 07</div>'; return; }
+      s.venuePhone = vp;
       s.venue = form.venue.value.trim() || 'ملعبي';
       s.owner = form.owner.value.trim();
       s.nightStart = +form.nightStart.value;
@@ -981,23 +1148,34 @@ function showWelcome() {
     <div class="w-top">
       <div class="w-logo"></div>
       <h1>ملعبي</h1>
-      <p>إدارة ملعبك من موبايلك</p>
+      <p>ملعبك وفرقك بمكان واحد</p>
     </div>
     <ul class="w-feats">
-      <li><span>🗓️</span>كل الحجوزات بمكان واحد وبلا تضارب</li>
-      <li><span>💵</span>تعرف دخلك يومياً وبلا ديون</li>
-      <li><span>💬</span>تذكير الفرق بالواتساب بضغطة وحدة</li>
+      <li><span>🗓️</span>حجوزات بلا تضارب، وتأكيد ودفع بضغطة</li>
+      <li><span>📲</span>اللاعب يشوف الأوقات الفارغة ويطلب حجز</li>
+      <li><span>🏆</span>بطولة وقائمة لاعبين تنتشر بالواتساب</li>
     </ul>
     <div class="w-go">
-      <button class="cta" data-action="start">جرّب الآن ${ICON.left}</button>
-      <small>${esc(S.settings.venue)} · نسخة تجريبية</small>
+      <button class="cta" data-action="start" data-m="owner">🏟️ أنا صاحب ملعب</button>
+      <button class="cta ghost" data-action="start" data-m="player">⚽ أنا لاعب أو كابتن</button>
+      <small>${esc(S.settings.venue)} · نسخة تجريبية · تگدر تبدّل بين الواجهتين من فوق</small>
     </div>`;
   w.classList.remove('out'); w.hidden = false;
 }
 
 /* ============================== Actions ============================== */
+const bkOf = el => S.bookings.find(x => x.id === el.dataset.id);
 const ACTIONS = {
   'settings': () => openSettings(),
+  'brand': () => isPlayer() ? openVenueInfo() : openSettings(),
+  'mode': el => setMode(el.dataset.m),
+  // The counter tonight: one tap each, no forms.
+  'pay-b': el => { const b = bkOf(el); markPaid(b); save(); render(); toast(`استلمت ${moneyT(b.price)} من ${bName(b)} ✓`); },
+  'unpay-b': el => { const b = bkOf(el); b.paid = false; delete b.paidAt; save(); render(); toast('رجع الحجز بدون دفع'); },
+  'confirm-b': el => { const b = bkOf(el); b.confirmed = true; save(); render(); toast(`${bName(b)}: أكدوا ✓`); },
+  'noshow-b': el => { const b = bkOf(el); b.status = 'noshow'; save(); render(); toast(`تم تسجيل ${bName(b)}: ما حضر`); },
+  'unnoshow-b': el => { const b = bkOf(el); b.status = 'active'; save(); render(); toast('رجع الحجز طبيعي ✓'); },
+  'release-b': el => releaseBooking(bkOf(el)),
   'close-sheet': () => closeSheet(),
   'new-booking': () => openBookingForm(ui.tab === 'schedule' && ui.date ? { date: ui.date } : {}),
   'quick-book': el => openBookingForm({ pitchId: el.dataset.p, start: +el.dataset.h }),
@@ -1026,8 +1204,10 @@ const ACTIONS = {
     const upcoming = live().filter(b => b.pitchId === p.id && b.status === 'active' && bStart(b) > Date.now()).length;
     toast(p.status === 'open' ? `ملعب ${p.name} رجع مفتوح ✓` : `ملعب ${p.name} صار بالصيانة${upcoming ? ` · انتبه عنده ${upcoming} حجز جاي` : ''}`);
   },
-  'start': () => {
-    S.settings.welcomed = true; save();
+  'start': el => {
+    S.settings.welcomed = true;
+    S.settings.mode = el.dataset.m === 'player' ? 'player' : 'owner';
+    save(); render(true); window.scrollTo(0, 0);
     const w = $('#welcome'); w.classList.add('out');
     setTimeout(() => { w.hidden = true; w.classList.remove('out'); }, 340);
   }
@@ -1054,8 +1234,8 @@ setInterval(() => {
   const nowMs = Date.now();
   $$('[data-cd]').forEach(el => { el.textContent = fmtLeft(+el.dataset.cd - nowMs); });
   $$('[data-prog]').forEach(el => { const [s, e] = el.dataset.prog.split(',').map(Number); el.style.width = Math.min(100, (nowMs - s) / (e - s) * 100) + '%'; });
-  if (ui.tab === 'home' && computeHomeSig() !== homeSig && !document.activeElement?.matches('input,textarea,select')) render();
-  if (ui.tab === 'schedule') {
+  if (!isPlayer() && ui.tab === 'home' && computeHomeSig() !== homeSig && !document.activeElement?.matches('input,textarea,select')) render();
+  if (!isPlayer() && ui.tab === 'schedule') {
     const line = $('.now-line'); const now = bizNow();
     if (line && (ui.date || now.key) === now.key) line.style.top = (now.h - OPEN_HOUR) * HOUR_H + 'px';
   }
@@ -1078,7 +1258,33 @@ const ICON = {
   wa: '<svg viewBox="0 0 24 24" style="fill:currentColor;stroke:none"><path d="M12 2.2a9.7 9.7 0 0 0-8.4 14.6L2.3 21.7l5-1.3A9.7 9.7 0 1 0 12 2.2Zm0 17.7a8 8 0 0 1-4.1-1.1l-.3-.2-3 .8.8-2.9-.2-.3A8 8 0 1 1 12 19.9Zm4.4-6c-.2-.1-1.4-.7-1.7-.8-.2-.1-.4-.1-.5.1l-.8 1c-.1.2-.3.2-.5.1a6.6 6.6 0 0 1-3.3-2.9c-.2-.4.2-.4.7-1.3.1-.2 0-.3 0-.4l-.8-1.8c-.2-.5-.4-.4-.5-.4h-.5a.9.9 0 0 0-.7.3 2.8 2.8 0 0 0-.9 2.1 5 5 0 0 0 1 2.6 11.3 11.3 0 0 0 4.3 3.8c1.6.7 2.3.7 3.1.6.5-.1 1.4-.6 1.6-1.2.2-.6.2-1.1.1-1.2l-.6-.3Z"/></svg>'
 };
 
+Object.assign(ICON, {
+  share: '<svg viewBox="0 0 24 24"><circle cx="18" cy="5.5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="18.5" r="2.5"/><path d="m8.2 10.8 7.6-4.1M8.2 13.2l7.6 4.1"/></svg>',
+  copy: '<svg viewBox="0 0 24 24"><rect x="8" y="8" width="12.5" height="12.5" rx="2.5"/><path d="M16 8V5.5a2 2 0 0 0-2-2H5.5a2 2 0 0 0-2 2V14a2 2 0 0 0 2 2H8"/></svg>',
+  down2: '<svg viewBox="0 0 24 24"><path d="M12 3.5v12M7 11l5 5 5-5M4 20.5h16"/></svg>',
+  up2: '<svg viewBox="0 0 24 24"><path d="M12 16.5v-12M7 9l5-5 5 5M4 20.5h16"/></svg>',
+  back: '<svg viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg>',
+  trash: '<svg viewBox="0 0 24 24"><path d="M4.5 7h15M10 11v6M14 11v6M6 7l1 13h10l1-13M9.5 7V4.5h5V7"/></svg>',
+  dice: '<svg viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="17" height="17" rx="3.5"/><path d="M8.5 8.5h.01M15.5 15.5h.01M12 12h.01M15.5 8.5h.01M8.5 15.5h.01" stroke-width="3"/></svg>'
+});
+const TAB_ICON = {
+  moon: '<svg viewBox="0 0 24 24"><path d="M20 14.6A8.2 8.2 0 1 1 9.4 4a6.6 6.6 0 0 0 10.6 10.6Z"/></svg>',
+  cal: '<svg viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="16.5" rx="2.5"/><path d="M3 9.5h18M8 2.5v4M16 2.5v4M8 14h3M8 17.5h6"/></svg>',
+  people: '<svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.6-3.6 3.3-5.5 6.5-5.5s5.9 1.9 6.5 5.5M16 4.8a3.3 3.3 0 0 1 0 6.4M18 14.8c2 .7 3.2 2.4 3.5 5.2"/></svg>',
+  bars: '<svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>',
+  grid: '<svg viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="2"/><rect x="13.5" y="3.5" width="7" height="7" rx="2"/><rect x="3.5" y="13.5" width="7" height="7" rx="2"/><rect x="13.5" y="13.5" width="7" height="7" rx="2"/></svg>',
+  ball: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m12 7.6 4.2 3-1.6 5h-5.2l-1.6-5Z"/><path d="M12 3v4.6M16.2 10.6l4.4-1.4M14.6 15.6l2.7 3.8M9.4 15.6l-2.7 3.8M7.8 10.6 3.4 9.2"/></svg>',
+  shirt: '<svg viewBox="0 0 24 24"><path d="M8.5 3.5 3.5 6.2v4.6l3-1v10.7h11V9.8l3 1V6.2l-5-2.7c-.6 1.7-2 2.8-3.5 2.8S9.1 5.2 8.5 3.5Z"/></svg>',
+  cup: '<svg viewBox="0 0 24 24"><path d="M7 3.5h10V9a5 5 0 0 1-10 0Z"/><path d="M7 5.5H4v1.6a3.6 3.6 0 0 0 3.6 3.6M17 5.5h3v1.6a3.6 3.6 0 0 1-3.6 3.6M12 14v3.5M8.5 20.5h7M9.5 17.5h5"/></svg>',
+  mega: '<svg viewBox="0 0 24 24"><path d="M3.5 10v4a1 1 0 0 0 1 1H7l6 4.5v-15L7 9H4.5a1 1 0 0 0-1 1Z"/><path d="M16.5 9a4 4 0 0 1 0 6M19 6.5a7.5 7.5 0 0 1 0 11"/></svg>'
+};
+
 /* ============================== Boot ============================== */
-load();
-render(true);
-if (!S.settings.welcomed) showWelcome();
+const OWNER_VIEWS = { home: viewHome, schedule: viewSchedule, teams: viewTeams, finance: viewFinance, more: viewMore, tour: () => viewTour(true) };
+
+// Called from index.html once every script (owner tools, cup, player side) has loaded.
+function boot() {
+  load();
+  render(true);
+  if (!S.settings.welcomed) showWelcome();
+}
